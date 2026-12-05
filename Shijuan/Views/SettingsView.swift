@@ -32,9 +32,9 @@ struct SettingsView: View {
             Section("关于") {
                 Button(action: countTap) { LabeledContent("拾卷 Shijuan", value: "v\(version) (\(build))") }
                 if taps >= 5 { Text("再点 \(10 - taps) 次开启漫画入口").font(.caption) }
-                Link("在 GitHub 查看 iOS 构建", destination: URL(string: "https://github.com/stormsnow2233/slim/actions/workflows/ios-build.yml")!)
+                Link("在 GitHub 查看 iOS 构建", destination: URL(string: "https://github.com/stormsnow2233/slim-ios/actions/workflows/ios-build.yml")!)
                 Text("更新时，请下载新版 IPA，再用原来的签名工具覆盖安装。").font(.footnote).foregroundStyle(.secondary)
-                Link("查看 GitHub 开源仓库", destination: URL(string: "https://github.com/stormsnow2233/slim")!)
+                Link("查看 GitHub 开源仓库", destination: URL(string: "https://github.com/stormsnow2233/slim-ios")!)
                 NavigationLink("关于") { AboutView(version: version) }
             }
         }.confirmationDialog("清空小说和漫画的搜索词？", isPresented: $clearHistory) {
