@@ -1,6 +1,6 @@
 # 拾卷 iOS
 
-这是拾卷的独立 iOS 版工程目录，不会修改 Android 工程。当前工程已包含可构建的手工 Xcode 项目，并可生成未签名 IPA。
+这是拾卷的独立 iOS 仓库，包含 Xcode 工程、回归测试和未签名 IPA 构建流程。Android 版位于 [stormsnow2233/slim](https://github.com/stormsnow2233/slim)。
 
 ## 当前状态
 
@@ -35,9 +35,9 @@
 
 ## 开发环境与 GitHub Actions 构建
 
-项目目标为 iOS 16。仓库的 GitHub Actions 会在 `Shijuan-iOS/` 变更推送到 `main`/`master`、相关 Pull Request，以及手动触发时，使用 macOS runner 和 Xcode 构建未签名 IPA。
+项目支持 iOS 16 及以上。推送到 `main`、向 `main` 提交 Pull Request 或手动触发时，[iOS Build](https://github.com/stormsnow2233/slim-ios/actions/workflows/ios-build.yml) 会在 macOS runner 上运行回归测试，并使用 Xcode 构建未签名 IPA。
 
-在 GitHub 仓库的 **Actions → iOS Build → Run workflow** 可手动构建。完成后进入对应运行页面的 **Artifacts**，下载 `Shijuan-iOS-unsigned-IPA`。该 IPA 未签名，安装到真机或发布前仍需使用 Apple 开发者证书签名。
+在 GitHub 仓库的 **Actions → iOS Build → Run workflow** 可手动构建。完成后进入对应运行页面的 **Artifacts**，下载 `Shijuan-iOS-unsigned-IPA`。从旧仓库的版本升级时，使用原来的签名工具覆盖安装；新仓库的构建号从旧仓库的 Build #29 继续递增。
 
 ## 构建
 
