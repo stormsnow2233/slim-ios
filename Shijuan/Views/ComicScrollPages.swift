@@ -167,7 +167,7 @@ private final class ComicStripCell: UITableViewCell {
             self.retry.isHidden = true; self.spinner.startAnimating()
             self.task = Task { [weak self] in
                 do {
-                    let image = try await ComicArtwork.load(url, referer: referer, jm: jm)
+                    let image = try await ComicArtwork.preparedPage(url, referer: referer, jm: jm)
                     try Task.checkCancellation()
                     guard let self, self.row == row else { return }
                     self.artwork.image = image; self.spinner.stopAnimating()
