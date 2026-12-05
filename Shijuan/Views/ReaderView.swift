@@ -177,21 +177,50 @@ private struct NovelPageView: View {
     let toggle: () -> Void
     let boundary: (Int) -> Void
     @State private var page = 0
-    @State private var ranges: [NSRange] = []
+    @State private var pages: [Page] = []
     @State private var anchor: Int?
     private static let nextChapterTag = -1
 
-    private struct Layout: Equatable {
+    private struct Page: Sendable {
+        let range: NSRange
+        let text: String
+    }
+
+    private struct Layout: Equatable, Sendable {
         let size: CGSize
         let font: Double
         let spacing: Double
         let text: String
+
+        nonisolated func paginate() -> [Page] {
+            let available = CGSize(width: size.width - 44, height: size.height - 24)
+            guard !Task.isCancelled, available.width > 0, available.height > font * 2 else { return [] }
+            // This TextKit stack belongs to this task and never touches a text view.
+            let storage = NSTextStorage(attributedString: PageText.attributed(text, font, spacing))
+            let layout = NSLayoutManager()
+            storage.addLayoutManager(layout)
+            let source = text as NSString
+            var pages: [Page] = []
+            var end = 0
+            while end < storage.length, !Task.isCancelled {
+                let box = NSTextContainer(size: available)
+                box.lineFragmentPadding = 0
+                layout.addTextContainer(box)
+                let range = layout.characterRange(forGlyphRange: layout.glyphRange(for: box), actualGlyphRange: nil)
+                guard NSMaxRange(range) > end else { break }
+                pages.append(Page(range: range, text: source.substring(with: range)))
+                end = NSMaxRange(range)
+            }
+            return pages
+        }
     }
 
     var body: some View {
+        let layout = Layout(size: size, font: font, spacing: spacing, text: text)
         TabView(selection: Binding(get: { page }, set: selectPage)) {
-            ForEach(ranges.indices, id: \.self) { i in
-                PageText(text: (text as NSString).substring(with: ranges[i]), font: font, spacing: spacing, color: color)
+            ForEach(pages.indices, id: \.self) { i in
+                PageText(text: pages[i].text, font: font, spacing: spacing, color: color)
+                    .equatable()
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .padding(.horizontal, 22).padding(.vertical, 12).contentShape(Rectangle())
                     .simultaneousGesture(SpatialTapGesture().onEnded { event in
@@ -199,67 +228,57 @@ private struct NovelPageView: View {
                         if x >= 0.28 && x <= 0.72 { toggle(); return }
                         let delta = x < 0.28 ? -1 : 1
                         let target = page + delta
-                        if ranges.indices.contains(target) { selectPage(target) } else { boundary(delta) }
+                        if pages.indices.contains(target) { selectPage(target) } else { boundary(delta) }
                     }).tag(i)
             }
             // A real trailing page lets the native pager finish the swipe before changing chapters.
-            if hasNextChapter && !ranges.isEmpty {
+            if hasNextChapter && !pages.isEmpty {
                 Text("下一章").foregroundStyle(color.opacity(0.65))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .tag(Self.nextChapterTag)
             }
         }.tabViewStyle(.page(indexDisplayMode: .never))
-        .task(id: Layout(size: size, font: font, spacing: spacing, text: text)) {
-            if !Task.isCancelled { paginate() }
+        .overlay {
+            if pages.isEmpty { ProgressView("正在排版…").foregroundStyle(color) }
+        }
+        .task(id: layout) {
+            guard !Task.isCancelled else { return }
+            let work = Task.detached(priority: .userInitiated) { layout.paginate() }
+            let chunks = await withTaskCancellationHandler {
+                await work.value
+            } onCancel: {
+                work.cancel()
+            }
+            guard !Task.isCancelled, let restored = position.resolve(in: chunks.map(\.range), keeping: anchor) else { return }
+            pages = chunks
+            page = restored.page
+            anchor = restored.offset
+            position.save(page: restored.page, offset: restored.offset)
         }
     }
 
     private func selectPage(_ index: Int) {
-        guard ranges.indices.contains(page), index != page else { return }
-        if index == Self.nextChapterTag, hasNextChapter, page == ranges.count - 1 {
+        guard pages.indices.contains(page), index != page else { return }
+        if index == Self.nextChapterTag, hasNextChapter, page == pages.count - 1 {
             page = index
             boundary(1)
             return
         }
-        guard ranges.indices.contains(index) else { return }
+        guard pages.indices.contains(index) else { return }
         page = index
-        let offset = ranges[index].location
+        let offset = pages[index].range.location
         anchor = offset
         position.save(page: index, offset: offset)
     }
-
-    private func paginate() {
-        let available = CGSize(width: size.width - 44, height: size.height - 24)
-        guard available.width > 0, available.height > font * 2 else { return }
-        let storage = NSTextStorage(attributedString: PageText.attributed(text, font, spacing))
-        let layout = NSLayoutManager()
-        storage.addLayoutManager(layout)
-        var chunks: [NSRange] = []
-        var end = 0
-        while end < storage.length {
-            let box = NSTextContainer(size: available)
-            box.lineFragmentPadding = 0
-            layout.addTextContainer(box)
-            let range = layout.characterRange(forGlyphRange: layout.glyphRange(for: box), actualGlyphRange: nil)
-            guard NSMaxRange(range) > end else { break }
-            chunks.append(range)
-            end = NSMaxRange(range)
-        }
-        guard let restored = position.resolve(in: chunks, keeping: anchor) else { return }
-        ranges = chunks
-        page = restored.page
-        anchor = restored.offset
-        position.save(page: restored.page, offset: restored.offset)
-    }
 }
 
-private struct PageText: UIViewRepresentable {
+private struct PageText: UIViewRepresentable, Equatable {
     let text: String; let font: Double; let spacing: Double; let color: Color
-    static func attributed(_ text: String, _ font: Double, _ spacing: Double, color: Color? = nil) -> NSAttributedString {
+    nonisolated static func attributed(_ text: String, _ font: Double, _ spacing: Double, color: UIColor? = nil) -> NSAttributedString {
         let style = NSMutableParagraphStyle()
         style.lineSpacing = spacing
         var attributes: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: font), .paragraphStyle: style]
-        if let color { attributes[.foregroundColor] = UIColor(color) }
+        if let color { attributes[.foregroundColor] = color }
         return NSAttributedString(string: text, attributes: attributes)
     }
     func makeUIView(context: Context) -> UITextView {
@@ -278,12 +297,13 @@ private struct PageText: UIViewRepresentable {
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
         let width = max(1, proposal.width ?? UIScreen.main.bounds.width - 44)
+        if let height = proposal.height { return CGSize(width: width, height: height) }
         let fitted = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
-        return CGSize(width: width, height: proposal.height ?? fitted.height)
+        return CGSize(width: width, height: fitted.height)
     }
 
     func updateUIView(_ view: UITextView, context: Context) {
-        let content = Self.attributed(text, font, spacing, color: color)
+        let content = Self.attributed(text, font, spacing, color: UIColor(color))
         if view.attributedText != content { view.attributedText = content }
     }
 }

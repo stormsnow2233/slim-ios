@@ -124,6 +124,7 @@ private final class FixtureProtocol: URLProtocol {
         precondition(!reopened.onShelf && reopened.id == uuid && reopened.currentChapterID == 36)
         precondition(NovelText.plain(reopened.chapters[0].content) == body)
         precondition(reopened.chapters[0].isLocked == nil)
+        try await checkBookshelfWrites(reopened)
         let oldProxy = Data(#"{"wenku8BaseURL":"https://wenku8-proxy.pages.dev","customBaseURL":"https://catalog.example/api"}"#.utf8)
         var proxy = try JSONDecoder().decode(ProxyConfiguration.self, from: oldProxy)
         proxy.migrateDeprecatedDefaults()
@@ -259,6 +260,26 @@ private final class FixtureProtocol: URLProtocol {
         } catch RuleEngineError.qqReadingSubscriptionRequired {
             print("Passed: QQ 阅读 三体 (\(expectedChapters) chapters), public text, subscription gate")
         }
+    }
+
+    private static func checkBookshelfWrites(_ oldBook: Book) async throws {
+        let suite = "bookshelf-regression-\(oldBook.id.uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let writer = BookshelfStore(defaults: defaults)
+        var book = oldBook
+        for chapterID in 0..<100 {
+            book.currentChapterID = chapterID
+            writer.save([book])
+        }
+        await writer.flush()
+        let saved = try JSONDecoder().decode([Book].self, from: defaults.data(forKey: "shijuan.ios.books.v2")!)
+        precondition(saved == [book])
+        writer.save([])
+        await writer.flush()
+        let emptied = try JSONDecoder().decode([Book].self, from: defaults.data(forKey: BookshelfStore.key)!)
+        precondition(emptied.isEmpty)
+        print("Passed: bookshelf writes keep the newest progress, legacy content and final removals")
     }
 
     private static func checkPagePosition(bookID: UUID) {

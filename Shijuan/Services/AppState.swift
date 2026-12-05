@@ -5,7 +5,7 @@ import UserNotifications
 
 @MainActor
 final class AppState: ObservableObject {
-    @Published var books: [Book] { didSet { persist() } }
+    @Published var books: [Book] { didSet { bookshelf.save(books) } }
     @Published var searchText = ""
     @Published private(set) var remoteResults: [Book] = []
     @Published private(set) var searched = ""
@@ -25,7 +25,8 @@ final class AppState: ObservableObject {
     @Published var sources: [SourceDescriptor] { didSet { persistSources() } }
     @Published var ruleSources: [RuleSource] { didSet { persistRuleSources() } }
 
-    private let storageKey = "shijuan.ios.books.v2"
+    private let bookshelf = BookshelfStore()
+    private var bookshelfBackgroundTask = UIBackgroundTaskIdentifier.invalid
     private let proxyKey = "shijuan.ios.proxy.v1"
     private let sourcesKey = "shijuan.ios.sources.v1"
     private let ruleSourcesKey = "shijuan.ios.ruleSources.v1"
@@ -50,7 +51,7 @@ final class AppState: ObservableObject {
             let height = UIFont.systemFont(ofSize: size).lineHeight + defaults.double(forKey: "reader.lineSpacing")
             defaults.set(min(2.4, max(1.2, height / max(1, size))), forKey: "reader.lineHeight")
         }
-        if defaults.object(forKey: storageKey) != nil && defaults.object(forKey: "reader.paged") == nil { defaults.set(false, forKey: "reader.paged") }
+        if defaults.object(forKey: BookshelfStore.key) != nil && defaults.object(forKey: "reader.paged") == nil { defaults.set(false, forKey: "reader.paged") }
         if let data = UserDefaults.standard.data(forKey: proxyKey),
            var savedProxy = try? JSONDecoder().decode(ProxyConfiguration.self, from: data) {
             savedProxy.migrateDeprecatedDefaults()
@@ -80,7 +81,7 @@ final class AppState: ObservableObject {
         } else {
             ruleSources = builtinRuleSources
         }
-        if let data = UserDefaults.standard.data(forKey: storageKey),
+        if let data = defaults.data(forKey: BookshelfStore.key),
            let saved = try? JSONDecoder().decode([Book].self, from: data) {
             books = saved
         } else {
@@ -91,6 +92,7 @@ final class AppState: ObservableObject {
                      chapters: (1...8).map { Chapter(id: $0, title: "第\($0)章") })
             ]
         }
+        persistProxy()
         ReaderNetwork.configure(proxy, password: ProxyPassword.read())
     }
 
@@ -210,10 +212,24 @@ final class AppState: ObservableObject {
         if let i = books.firstIndex(where: { $0.id == book.id }), Book.knownAuthor(books[i].author) == nil { books[i].author = name }
     }
 
-    func persist() {
-        guard let data = try? JSONEncoder().encode(books) else { return }
-        UserDefaults.standard.set(data, forKey: storageKey)
-        persistProxy()
+    func flushBookshelfBeforeSuspension() {
+        guard bookshelfBackgroundTask == .invalid else { return }
+        bookshelfBackgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Save bookshelf") { [weak self] in
+            self?.endBookshelfBackgroundTask()
+        }
+        let task = bookshelfBackgroundTask
+        guard task != .invalid else { return }
+        Task {
+            await bookshelf.flush()
+            if bookshelfBackgroundTask == task { endBookshelfBackgroundTask() }
+        }
+    }
+
+    private func endBookshelfBackgroundTask() {
+        guard bookshelfBackgroundTask != .invalid else { return }
+        let task = bookshelfBackgroundTask
+        bookshelfBackgroundTask = .invalid
+        UIApplication.shared.endBackgroundTask(task)
     }
 
     private func persistProxy() {
@@ -626,12 +642,14 @@ final class AppState: ObservableObject {
         scheduleCacheRefresh()
         let work = Task { @MainActor in
             for book in shelfBooks where !book.isDownloaded && book.sourceURL != nil && book.chapters.contains(where: \.needsCache) {
+                guard !Task.isCancelled else { break }
                 await cacheRemaining(bookID: book.id)
                 if let refreshed = books.first(where: { $0.id == book.id }) {
                     postCacheNotification(book: refreshed, completed: !refreshed.chapters.contains(where: \.needsCache))
                 }
             }
-            task.setTaskCompleted(success: true)
+            await bookshelf.flush()
+            task.setTaskCompleted(success: !Task.isCancelled)
         }
         task.expirationHandler = { work.cancel() }
     }
@@ -644,12 +662,15 @@ final class AppState: ObservableObject {
     func updateChapter(bookID: UUID, chapterID: Int, content: String? = nil, cached: Bool? = nil, locked: Bool? = nil) {
         guard let bookIndex = books.firstIndex(where: { $0.id == bookID }),
               let chapterIndex = books[bookIndex].chapters.firstIndex(where: { $0.id == chapterID }) else { return }
-        if let content { books[bookIndex].chapters[chapterIndex].content = content }
-        if let cached { books[bookIndex].chapters[chapterIndex].isCached = cached }
-        if let locked { books[bookIndex].chapters[chapterIndex].isLocked = locked }
-        let chapters = books[bookIndex].chapters
-        // An empty online directory is not a successfully downloaded book.
-        books[bookIndex].isDownloaded = !chapters.isEmpty && chapters.allSatisfy(\.isCached)
+        var book = books[bookIndex]
+        let previous = book.chapters[chapterIndex]
+        if let content { book.chapters[chapterIndex].content = content }
+        if let cached { book.chapters[chapterIndex].isCached = cached }
+        if let locked { book.chapters[chapterIndex].isLocked = locked }
+        let downloaded = book.chapters.allSatisfy(\.isCached)
+        guard book.chapters[chapterIndex] != previous || book.isDownloaded != downloaded else { return }
+        book.isDownloaded = downloaded
+        books[bookIndex] = book
     }
 
     func addImportedBook(from url: URL) throws {

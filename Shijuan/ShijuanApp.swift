@@ -24,6 +24,7 @@ struct ShijuanApp: App {
                 .environmentObject(novelBackground)
                 .tint(.accentColor)
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+                    state.flushBookshelfBeforeSuspension()
                     state.scheduleCacheRefresh()
                 }
         }
