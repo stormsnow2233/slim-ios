@@ -13,19 +13,7 @@ final class EinkBrightnessController: ObservableObject {
     private init() {}
 
     func sync(enabled: Bool, panel: String) {
-        guard let screen = activeScreen else { return }
-        if enabled {
-            if !appliedEinkBrightness {
-                savedBrightness = screen.brightness
-                appliedEinkBrightness = true
-            }
-            let target: CGFloat = (panel == "oled") ? 0.14 : 0.22
-            if screen.brightness > target {
-                screen.brightness = target
-            }
-        } else {
-            restore()
-        }
+        restore()
     }
 
     func restore() {

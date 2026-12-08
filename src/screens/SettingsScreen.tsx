@@ -507,7 +507,7 @@ export const SettingsScreen: React.FC = () => {
 
           <View style={styles.switchRow}>
             <Text style={[styles.switchLabel, { color: palette.text }]}>
-              墨水屏极简模式（禁用动画 + 控亮度）
+              墨水屏极简模式（禁用动画 + 高对比）
             </Text>
             <Switch
               value={einkEnabled}
