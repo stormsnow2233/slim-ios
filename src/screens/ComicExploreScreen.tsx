@@ -291,8 +291,8 @@ const styles = StyleSheet.create({
   },
   sourceChip: {
     borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 16,
-    paddingHorizontal: 12,
+    borderRadius: 8,
+    paddingHorizontal: 11,
     paddingVertical: 5,
   },
   listContent: { paddingHorizontal: 14, gap: 12 },

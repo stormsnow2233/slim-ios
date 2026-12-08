@@ -362,37 +362,26 @@ export const SettingsScreen: React.FC = () => {
             <Text style={[styles.cardTitle, { color: palette.text }]}>
               应用内热更新（免重签）
             </Text>
-            <View
-              style={[
-                styles.badge,
-                {
-                  backgroundColor: ota?.isHotUpdated
-                    ? palette.pillGreenBg
-                    : palette.pillAccentBg,
-                },
-              ]}
+            <Text
+              style={{
+                fontSize: 12,
+                fontWeight: '600',
+                color: ota?.isHotUpdated
+                  ? palette.pillGreenText
+                  : palette.secondaryText,
+              }}
             >
-              <Text
-                style={{
-                  fontSize: 11,
-                  fontWeight: '700',
-                  color: ota?.isHotUpdated
-                    ? palette.pillGreenText
-                    : palette.accent,
-                }}
-              >
-                {ota?.isHotUpdated ? '热更新已生效' : '内置初始包'}
-              </Text>
-            </View>
+              {ota?.isHotUpdated ? '热更新已生效' : '内置初始包'}
+            </Text>
           </View>
 
           <Text style={[styles.infoLine, { color: palette.secondaryText }]}>
-            原生底座：v{ota?.nativeVersion ?? '5.00'} (Build{' '}
+            原生底座：v{ota?.nativeVersion ?? '5.01'} (Build{' '}
             {ota?.nativeBuild ?? '-'}) · 界面与规则直接从 GitHub 自托管分支拉取，无需重签 IPA。
           </Text>
           <Text style={[styles.infoLine, { color: palette.text }]}>
-            当前 Bundle：v{ota?.activeBundleVersion ?? '5.00.0'} (#
-            {ota?.activeBundleNumber ?? 50000})
+            当前 Bundle：v{ota?.activeBundleVersion ?? '5.01.0'} (#
+            {ota?.activeBundleNumber ?? 50100})
           </Text>
           {ota?.isHotUpdated && (
             <Text style={[styles.infoLine, { color: palette.secondaryText }]}>
@@ -634,12 +623,15 @@ export const SettingsScreen: React.FC = () => {
             <TouchableOpacity
               onPress={handleProbeAll}
               disabled={probingAll}
-              style={[
-                styles.smallAction,
-                { backgroundColor: palette.pillAccentBg },
-              ]}
+              hitSlop={8}
             >
-              <Text style={{ fontSize: 12, color: palette.accent }}>
+              <Text
+                style={{
+                  fontSize: 13,
+                  fontWeight: '600',
+                  color: palette.accent,
+                }}
+              >
                 {probingAll ? '测速中…' : '全量测速'}
               </Text>
             </TouchableOpacity>

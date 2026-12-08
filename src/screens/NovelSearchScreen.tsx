@@ -179,34 +179,23 @@ export const NovelSearchScreen: React.FC = () => {
               )}
 
               {diagnostics.length > 0 && (
-                <View style={styles.diagWrap}>
-                  {diagnostics.map(d => (
-                    <View
-                      key={d.id}
-                      style={[
-                        styles.diagPill,
-                        {
-                          backgroundColor: d.status.includes('成功') || d.status.includes('完成')
-                            ? palette.pillGreenBg
-                            : palette.surface,
-                        },
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.diagText,
-                          {
-                            color: d.status.includes('成功') || d.status.includes('完成')
-                              ? palette.pillGreenText
-                              : palette.secondaryText,
-                          },
-                        ]}
-                      >
-                        {d.name}: {d.status}
-                        {d.elapsedMs != null ? ` (${d.elapsedMs}ms)` : ''}
-                      </Text>
-                    </View>
-                  ))}
+                <View
+                  style={[
+                    styles.diagCard,
+                    {
+                      backgroundColor: palette.card,
+                      borderColor: palette.border,
+                    },
+                  ]}
+                >
+                  <Text style={[styles.diagText, { color: palette.secondaryText }]}>
+                    {diagnostics
+                      .map(
+                        d =>
+                          `${d.name}: ${d.status}${d.elapsedMs != null ? ` (${d.elapsedMs}ms)` : ''}`,
+                      )
+                      .join(' · ')}
+                  </Text>
                 </View>
               )}
 
@@ -258,30 +247,18 @@ export const NovelSearchScreen: React.FC = () => {
                 style={styles.cover}
               />
               <View style={styles.infoCol}>
-                <View style={styles.topRow}>
-                  <Text
-                    numberOfLines={1}
-                    style={[styles.title, { color: palette.text }]}
-                  >
-                    {item.title}
-                  </Text>
-                  <View
-                    style={[
-                      styles.sourceBadge,
-                      { backgroundColor: palette.pillAccentBg },
-                    ]}
-                  >
-                    <Text style={[styles.sourceText, { color: palette.accent }]}>
-                      {item.sourceName}
-                    </Text>
-                  </View>
-                </View>
+                <Text
+                  numberOfLines={1}
+                  style={[styles.title, { color: palette.text }]}
+                >
+                  {item.title}
+                </Text>
                 <View style={styles.authorRow}>
                   <Text
                     numberOfLines={1}
                     style={[styles.author, { color: palette.secondaryText }]}
                   >
-                    作者：{item.author || '未知'}
+                    {item.author || '未知'} · {item.sourceName}
                   </Text>
                   {!item.author && (
                     <TouchableOpacity onPress={() => handleFillAuthor(item)}>
@@ -336,14 +313,18 @@ const styles = StyleSheet.create({
   chipsWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chip: {
     borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: 14,
-    paddingHorizontal: 11,
+    borderRadius: 8,
+    paddingHorizontal: 10,
     paddingVertical: 5,
   },
   chipText: { fontSize: 12, fontWeight: '500' },
-  diagWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
-  diagPill: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6 },
-  diagText: { fontSize: 11 },
+  diagCard: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+  },
+  diagText: { fontSize: 11, lineHeight: 16 },
   errorBox: { padding: 10, borderRadius: 10, gap: 4 },
   errorText: { fontSize: 12 },
   emptyHint: {
@@ -363,15 +344,7 @@ const styles = StyleSheet.create({
   },
   cover: { width: 58 },
   infoCol: { flex: 1, gap: 4 },
-  topRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  title: { fontSize: 15, fontWeight: '700', flex: 1 },
-  sourceBadge: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6 },
-  sourceText: { fontSize: 11, fontWeight: '600' },
+  title: { fontSize: 15, fontWeight: '700' },
   authorRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   author: { fontSize: 12 },
   intro: { fontSize: 12, lineHeight: 17 },

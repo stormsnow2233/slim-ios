@@ -237,10 +237,10 @@ export const ShelfScreen: React.FC = () => {
           <TouchableOpacity
             hitSlop={8}
             onPress={() => pushRoute({ name: 'bookDetail', bookID: book.id })}
-            style={[styles.detailPill, { backgroundColor: palette.surface }]}
+            style={styles.detailLinkBtn}
           >
-            <Text style={[styles.detailPillText, { color: palette.accent }]}>
-              详情
+            <Text style={[styles.detailLinkText, { color: palette.accent }]}>
+              详情 ›
             </Text>
           </TouchableOpacity>
         </View>
@@ -256,32 +256,21 @@ export const ShelfScreen: React.FC = () => {
         >
           读至：{currentChapterTitle(book)}
         </Text>
-        <View style={styles.badgesRow}>
-          {book.cachedCount > 0 && (
-            <View
-              style={[
-                styles.badge,
-                { backgroundColor: palette.pillGreenBg },
-              ]}
-            >
-              <Text style={[styles.badgeText, { color: palette.pillGreenText }]}>
-                已缓存 {book.cachedCount}/{book.chapterCount}
-              </Text>
-            </View>
-          )}
-          {book.progress > 0 && (
-            <View
-              style={[
-                styles.badge,
-                { backgroundColor: palette.pillAccentBg },
-              ]}
-            >
-              <Text style={[styles.badgeText, { color: palette.accent }]}>
-                {Math.round(book.progress * 100)}%
-              </Text>
-            </View>
-          )}
-        </View>
+        {(book.cachedCount > 0 || book.progress > 0) && (
+          <Text
+            numberOfLines={1}
+            style={[styles.statusLine, { color: palette.secondaryText }]}
+          >
+            {[
+              book.cachedCount > 0
+                ? `已缓存 ${book.cachedCount}/${book.chapterCount}`
+                : '',
+              book.progress > 0 ? `已读 ${Math.round(book.progress * 100)}%` : '',
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+          </Text>
+        )}
       </View>
     </TouchableOpacity>
   );
@@ -375,7 +364,12 @@ export const ShelfScreen: React.FC = () => {
           ]}
         />
 
-        <View style={styles.segmentRow}>
+        <View
+          style={[
+            styles.segmentBar,
+            { backgroundColor: palette.surface, borderColor: palette.border },
+          ]}
+        >
           {(
             [
               ['all', '全部'],
@@ -389,19 +383,17 @@ export const ShelfScreen: React.FC = () => {
                 key={key}
                 onPress={() => setSection(key)}
                 style={[
-                  styles.segPill,
-                  {
-                    backgroundColor: active
-                      ? palette.accent
-                      : palette.card,
-                    borderColor: active ? palette.accent : palette.border,
-                  },
+                  styles.segItem,
+                  active && { backgroundColor: palette.card },
                 ]}
               >
                 <Text
                   style={[
                     styles.segText,
-                    { color: active ? '#FFFFFF' : palette.text },
+                    {
+                      color: active ? palette.text : palette.secondaryText,
+                      fontWeight: active ? '700' : '500',
+                    },
                   ]}
                 >
                   {label}
@@ -499,14 +491,19 @@ const styles = StyleSheet.create({
     paddingVertical: 9,
     fontSize: 14,
   },
-  segmentRow: { flexDirection: 'row', gap: 8 },
-  segPill: {
-    paddingHorizontal: 14,
-    paddingVertical: 7,
-    borderRadius: 18,
+  segmentBar: {
+    flexDirection: 'row',
+    padding: 3,
+    borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  segText: { fontSize: 13, fontWeight: '600' },
+  segItem: {
+    flex: 1,
+    paddingVertical: 7,
+    borderRadius: 7,
+    alignItems: 'center',
+  },
+  segText: { fontSize: 13 },
   group: { gap: 10 },
   sectionTitle: { fontSize: 12, fontWeight: '600', marginLeft: 2 },
   card: {
@@ -525,13 +522,11 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   title: { fontSize: 16, fontWeight: '700', flex: 1 },
-  detailPill: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6 },
-  detailPillText: { fontSize: 12, fontWeight: '600' },
+  detailLinkBtn: { paddingHorizontal: 4, paddingVertical: 2 },
+  detailLinkText: { fontSize: 12, fontWeight: '600' },
   meta: { fontSize: 13 },
   progressLine: { fontSize: 12 },
-  badgesRow: { flexDirection: 'row', gap: 6, flexWrap: 'wrap', marginTop: 2 },
-  badge: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6 },
-  badgeText: { fontSize: 11, fontWeight: '600' },
+  statusLine: { fontSize: 11, marginTop: 1 },
   comicGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
   comicCell: { width: '31%', gap: 4 },
   comicCover: { width: '100%' },
