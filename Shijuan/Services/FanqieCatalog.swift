@@ -6,14 +6,25 @@ struct FanqieCatalog {
     private static let searchEndpoint = URL(string: "https://novel.snssdk.com/api/novel/channel/homepage/search/search/v1/")!
     // This revision matches the public web font's outlines to Source Han Sans SC 2.002R.
     private static let fontRevision = "dc027189e0ba4cd"
-    private static let bundledGlyphs: [String: String] = {
-        guard let url = Bundle.main.url(forResource: "fanqie-\(fontRevision)", withExtension: "json"),
-              let data = try? Data(contentsOf: url) else { return [:] }
-        return (try? JSONDecoder().decode([String: String].self, from: data)) ?? [:]
-    }()
+    private static let glyphLock = NSLock()
+    private static var glyphCache: (url: URL, modified: Date?, map: [String: String])?
+
+    static func currentGlyphs() -> [String: String] {
+        guard let url = OTAResourceResolver.url(forResource: "fanqie-\(fontRevision)", withExtension: "json") else { return [:] }
+        let mod = (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate]) as? Date
+        glyphLock.lock()
+        defer { glyphLock.unlock() }
+        if let cached = glyphCache, cached.url == url, cached.modified == mod {
+            return cached.map
+        }
+        guard let data = try? Data(contentsOf: url),
+              let map = try? JSONDecoder().decode([String: String].self, from: data) else { return [:] }
+        glyphCache = (url, mod, map)
+        return map
+    }
 
     var session = ReaderNetwork.session
-    var glyphs = FanqieCatalog.bundledGlyphs
+    var glyphs = FanqieCatalog.currentGlyphs()
 
     enum Failure: LocalizedError {
         case httpStatus(Int), invalidResponse, searchUnavailable, locked, emptyChapter, unsupportedFont

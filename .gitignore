@@ -1,4 +1,9 @@
 .DS_Store
+node_modules/
+dist-ota/
+ios/Pods/
+ios/build/
+ios/.xcode.env.local
 DerivedData/
 build/
 build-ipa/

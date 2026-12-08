@@ -1,5 +1,7 @@
 import Foundation
+import Combine
 import CryptoKit
+import ImageIO
 import UIKit
 
 enum CoverDiskCache {
@@ -26,7 +28,20 @@ enum CoverDiskCache {
         root.appendingPathComponent(hashKey(url.absoluteString) + ".img")
     }
 
+    static func existingFileURL(for url: URL) -> URL? {
+        if url.isFileURL {
+            return FileManager.default.fileExists(atPath: url.path) ? url : nil
+        }
+        let file = fileURL(for: url)
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: file.path),
+              let size = attrs[.size] as? NSNumber, size.int64Value > 0 else { return nil }
+        return file
+    }
+
     static func loadImage(for url: URL) -> UIImage? {
+        if url.isFileURL {
+            return UIImage(contentsOfFile: url.path)
+        }
         let key = url.absoluteString as NSString
         if let cached = memory.object(forKey: key) { return cached }
         let file = fileURL(for: url)
@@ -37,6 +52,9 @@ enum CoverDiskCache {
     }
 
     static func loadData(for url: URL) -> Data? {
+        if url.isFileURL {
+            return try? Data(contentsOf: url)
+        }
         let file = fileURL(for: url)
         guard let data = try? Data(contentsOf: file), !data.isEmpty else { return nil }
         return data
@@ -52,7 +70,7 @@ enum CoverDiskCache {
         try? data.write(to: file, options: .atomic)
     }
 
-    static func fetchAndCache(url: URL, referer: String? = nil) async -> UIImage? {
+    static func fetchAndCache(url: URL, referer: String? = nil, headers: [String: String] = [:]) async -> UIImage? {
         if let existing = loadImage(for: url) { return existing }
         var request = URLRequest(url: url, timeoutInterval: 15)
         request.setValue(
@@ -63,6 +81,7 @@ enum CoverDiskCache {
         if !effectiveReferer.isEmpty {
             request.setValue(effectiveReferer, forHTTPHeaderField: "Referer")
         }
+        for (k, v) in headers { request.setValue(v, forHTTPHeaderField: k) }
         guard let (data, response) = try? await ReaderNetwork.session.data(for: request),
               let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
               let image = UIImage(data: data) else {
@@ -70,6 +89,12 @@ enum CoverDiskCache {
         }
         saveImage(data, for: url)
         return image
+    }
+
+    static func fetchAndCacheFile(url: URL, referer: String? = nil, headers: [String: String] = [:]) async -> URL? {
+        if let existing = existingFileURL(for: url) { return existing }
+        _ = await fetchAndCache(url: url, referer: referer, headers: headers)
+        return existingFileURL(for: url)
     }
 
     static func clear() {
@@ -423,5 +448,129 @@ final class DevLog: ObservableObject {
 
     func clear() {
         entries.removeAll()
+    }
+}
+
+enum ComicHistory {
+    private static let key = "comic.history.items"
+    private static var saved: [ComicItem] {
+        guard let data = UserDefaults.standard.data(forKey: key) else { return [] }
+        return (try? JSONDecoder().decode([ComicItem].self, from: data)) ?? []
+    }
+
+    static func record(_ item: ComicItem) {
+        let items = [item] + saved.filter { $0.id != item.id }.prefix(39)
+        if let data = try? JSONEncoder().encode(items) { UserDefaults.standard.set(data, forKey: key) }
+    }
+
+    static func updateMetadata(_ item: ComicItem) {
+        var list = saved
+        guard let idx = list.firstIndex(where: { $0.id == item.id }) else { return }
+        var merged = item
+        if merged.coverURL == nil { merged.coverURL = list[idx].coverURL }
+        list[idx] = merged
+        if let data = try? JSONEncoder().encode(list) { UserDefaults.standard.set(data, forKey: key) }
+    }
+
+    static func items(for sources: [ComicSourceEntry]) -> [ComicItem] {
+        let defaults = UserDefaults.standard
+        let legacy = sources.compactMap { source -> ComicItem? in
+            guard let data = defaults.data(forKey: "comic.recent." + source.id) else { return nil }
+            return try? JSONDecoder().decode(ComicItem.self, from: data)
+        }
+        var seen = Set<URL>()
+        return (saved + legacy).compactMap { item in
+            guard let source = sources.first(where: { $0.id == item.source.id }), seen.insert(item.url).inserted else { return nil }
+            var current = item; current.source = source
+            return current
+        }
+    }
+}
+
+enum ComicArtwork {
+    private static var pageCacheDir: URL {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        let dir = base.appendingPathComponent("ComicPageCache", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    static func clearPageCache() {
+        try? FileManager.default.removeItem(at: pageCacheDir)
+    }
+
+    static func preparedPage(_ url: URL, referer: URL, jm: Bool) async throws -> UIImage {
+        let image = try await load(url, referer: referer, jm: jm)
+        try Task.checkCancellation()
+        return await image.byPreparingForDisplay() ?? image
+    }
+
+    static func cachedFile(_ url: URL, referer: URL, jm: Bool) async throws -> URL {
+        if url.isFileURL { return url }
+        let digest = SHA256.hash(data: Data("\(jm ? "jm" : "std")|\(url.absoluteString)".utf8))
+            .map { String(format: "%02x", $0) }.joined()
+        let file = pageCacheDir.appendingPathComponent("\(digest).img")
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: file.path),
+           let size = attrs[.size] as? NSNumber, size.int64Value > 0 {
+            return file
+        }
+        let rawData = try await ComicCatalog.data(url, referer: referer, headers: jm ? ["X-JM": "1"] : [:])
+        try Task.checkCancellation()
+        let outData: Data
+        if jm {
+            let restored = try JMService.image(rawData, url: url)
+            guard let jpeg = restored.jpegData(compressionQuality: 0.92) else {
+                throw ComicFailure("JM 图片编码失败")
+            }
+            outData = jpeg
+        } else {
+            guard UIImage(data: rawData) != nil else { throw ComicFailure("源站返回无效图片") }
+            outData = rawData
+        }
+        try? FileManager.default.createDirectory(at: pageCacheDir, withIntermediateDirectories: true)
+        try outData.write(to: file, options: .atomic)
+        return file
+    }
+
+    static func decodeCover(data: Data) throws -> UIImage {
+        if let source = CGImageSourceCreateWithData(data as CFData, nil) {
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 384,
+            ]
+            if let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+                return UIImage(cgImage: cg)
+            }
+        }
+        guard let image = UIImage(data: data) else { throw ComicFailure("源站未返回有效封面") }
+        return image
+    }
+
+    static func load(_ url: URL, referer: URL, jm: Bool, thumbnail: Bool = false, page: Bool = true) async throws -> UIImage {
+        let data: Data
+        if url.isFileURL {
+            data = try Data(contentsOf: url)
+            try Task.checkCancellation()
+            if thumbnail, let source = CGImageSourceCreateWithData(data as CFData, nil) {
+                let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: 384]
+                if let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) { return UIImage(cgImage: cg) }
+            }
+            guard let image = UIImage(data: data) else { throw ComicFailure("本地缓存图片损坏") }
+            return image
+        }
+        data = try await ComicCatalog.data(url, referer: referer, headers: jm ? ["X-JM": "1"] : [:])
+        try Task.checkCancellation()
+        if thumbnail && !(jm && page), let source = CGImageSourceCreateWithData(data as CFData, nil) {
+            let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: 384]
+            if let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) { return UIImage(cgImage: cg) }
+        }
+        if jm && page {
+            let restored = try JMService.image(data, url: url)
+            if thumbnail, let small = restored.preparingThumbnail(of: CGSize(width: 320, height: 440)) { return small }
+            return restored
+        }
+        guard let image = UIImage(data: data) else { throw ComicFailure("源站未返回有效图片") }
+        return image
     }
 }

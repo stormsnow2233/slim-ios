@@ -1,40 +1,44 @@
-# 拾卷 iOS
+# 拾卷 iOS (v5.00 · React Native + Swift 原生引擎 + 自托管热更新)
 
-这是拾卷的独立 iOS 仓库，包含 Xcode 工程、回归测试和未签名 IPA 构建流程。Android 版位于 [stormsnow2233/slim](https://github.com/stormsnow2233/slim)。
+这是拾卷的独立 iOS 仓库。`v5.00` 将界面层重构为 **React Native (`0.81.6`, Hermes)**，底层网络抓取、书源/规则引擎、缓存存储、`TextKit` 分页、语音听书与 `UIPageViewController` 真实卷页动画保留在 **Swift 原生引擎**，并接入 **100% GitHub 自托管 OTA 应用内热更新**。
 
-## 当前状态
+每次界面调整、布局改动、规则更新、番茄字体映射或文库索引调整，只需在**应用内「设置 → 应用内热更新（免重签）」一键下载并切换**，**无需每次重新打包和重签 IPA**（无新原生能力变更时永久免重签）。Android 版位于 [stormsnow2233/slim](https://github.com/stormsnow2233/slim)。
 
-当前已实现的 iOS 16+ 功能（与 Android `v4.06` 对齐）：
+## 核心特性（v5.00）
 
-- 通过侧边栏切换书架、小说、漫画和设置；书架分区展示藏书与最近阅读；离线时自动显示顶部提示条并在进入小说/漫画阅读页后隐藏，同时持久保留书架作品与磁盘封面
-- 经典 / MiuiX 风格主题切换 + **Kindle 电子书模式**（OLED 纯黑 / LCD 黑白底可选、关闭全局动画、自动调暗与恢复亮度）
-- 本地书架与 UserDefaults 持久化，`CoverDiskCache` 磁盘持久化小说/漫画封面与插图
-- TXT、PDF、EPUB 导入；TXT 导出
-- 书籍详情支持**分卷标题展示**、绿色「已缓存」标签，以及「全卷下载 / 分卷下载（增删管理）/ 更新下载」三模式缓存
-- 轻小说文库直连网页分卷目录与插图抓取，下架已失效的 `17K` 源
-- 阅读器四模式切换：**上下滚动 / 左右翻页 / 日漫翻书（RTL）/ 仿真翻书（`UIPageViewController` 真实卷页）**，切换模式自动按字符/滚动比例保留进度
-- 小说图文混排：仿真翻书与分页模式均正常展示插图，支持点击大图双指缩放预览；进度条滑块支持逐页触感震动反馈；内置 `AVSpeechSynthesizer` 离线中文听书与倍速控制
-- 漫画模块支持全话/分话/更新离线缓存与离线直读、兼容新版漫画柜 `SMH.reader({"images":...})` 解包与包子漫画封面过滤，阅读器支持四模式切换、页码滑块触感震动、双击/双指缩放与整话缩略图预览
-- 实验性功能页提供**开发者模式**与搜索全源耗时/状态实时诊断 + **调试日志（DevLog）**一键复制
+- **应用内免重签热更新（Self-hosted Hermes OTA）**：
+  - 推送至 `main` 后，[OTA Bundle](https://github.com/stormsnow2233/slim-ios/actions/workflows/ota-bundle.yml) 自动编译 Hermes 字节码 `main.jsbundle` 与资源文件并发布到仓库 `ota` 分支。
+  - 原生壳 `OTABundleManager` 内置 `raw.githubusercontent.com` + 国内镜像兜底（支持在设置内自定义镜像根地址）、**SHA-256 严格校验**、Hermes 魔数检验、实时下载重载，以及**连续两次启动异常自动回退内置初始包**保护机制。
+  - 所有现有书架 (`shijuan.ios.books.v2`)、小说/漫画离线缓存与阅读偏好无缝保留升级。
+- **双源小说 & 漫画阅读体验**：
+  - 侧边栏切换 **书架 / 小说 / 漫画 / 设置**（关于页面连续点击 10 次可开关隐藏 **JM 漫画**入口）。
+  - 离线横幅在阅读器内自动隐藏；支持 **上下滚动 / 左右平移 / 日漫右翻 (RTL) / 原生仿真卷页 (`UIPageViewController`)** 四种翻页模式，小说仿真模式同样支持插图渲染与全屏双指缩放预览，滑块拖动支持逐页触感震动反馈。
+  - **Kindle / 墨水屏模式**：OLED 纯黑 / LCD 高对比切换、禁用界面动画、自动屏幕亮度调节与退出恢复。
+  - 支持 TXT / PDF / EPUB 导入、TXT 导出、多源实时诊断搜索、`AVSpeechSynthesizer` 离线中文听书与倍速控制。
 
-## 最近完善
-
-- 移植 Android `v4.00`–`v4.06` 核心体验：仿真卷页翻书（小说插图 + 漫画）、日漫翻书、 Kindle 电子书模式、三模式增量缓存与漫画离线缓存、进度条逐页触感震动、阅读隐藏离线横幅、轻小说文库直连分卷目录及封面防丢失持久化
-
-## 开发环境与 GitHub Actions 构建
-
-项目支持 iOS 16 及以上。推送到 `main`、向 `main` 提交 Pull Request 或手动触发时，[iOS Build](https://github.com/stormsnow2233/slim-ios/actions/workflows/ios-build.yml) 会在 macOS runner 上运行回归测试，并使用 Xcode 构建未签名 IPA。
-
-在 GitHub 仓库的 **Actions → iOS Build → Run workflow** 可手动构建。完成后进入对应运行页面的 **Artifacts**，下载 `Shijuan-iOS-unsigned-IPA`。从旧仓库的版本升级时，使用原来的签名工具覆盖安装；新仓库的构建号从旧仓库的 Build #29 继续递增。
-
-## 构建
-
-工程已包含 `Shijuan.xcodeproj`，无需重新创建项目。在 macOS 上也可执行：
+## 本地开发与校验
 
 ```bash
-xcodebuild -project Shijuan.xcodeproj -scheme Shijuan \
-  -sdk iphoneos -configuration Release \
-  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+# 安装 JS 依赖
+npm install
+
+# TypeScript 类型检查
+npm run typecheck
+
+# 本地打包 Hermes OTA Bundle 与资源清单（输出到 dist-ota/）
+npm run build:ota
+
+# macOS 上安装原生 Pods 并构建 iOS 工程
+cd ios
+RCT_USE_RN_DEP=1 pod install
+cd ..
+xcodebuild -workspace ios/Shijuan.xcworkspace -scheme Shijuan \
+  -sdk iphoneos -configuration Release -destination 'generic/platform=iOS' \
+  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
 ```
 
-输出为未签名 `.app`；将其放入 `Payload/` 并压缩为 `.ipa` 后，再使用自己的开发者证书签名。iOS 构建需要 macOS/Xcode；Windows 上建议通过上述 GitHub Actions 工作流构建。
+## GitHub Actions 自动化构建与安装
+
+- **[OTA Bundle](https://github.com/stormsnow2233/slim-ios/actions/workflows/ota-bundle.yml)**（`ubuntu-latest`）：在推送 `main` 时构建 Hermes `main.jsbundle` 与资源文件发布至 `ota` 分支，供应用内一键热更。
+- **[iOS Build](https://github.com/stormsnow2233/slim-ios/actions/workflows/ios-build.yml)**（`macos-15`）：执行 `npm run typecheck`、Swift `novel-check` 回归测试、`pod install` 及 Xcode Release 构建，产出未签名 IPA 产物 `Shijuan-iOS-unsigned-IPA`。
+- **安装方式**：从 Releases 或 Actions Artifacts 下载未签名 `.ipa`，使用 **TrollStore / AltStore / SideStore / Sideloadly** 等签名/安装工具签名安装或覆盖升级即可；之后纯 JS/UI/规则更新均可在应用内完成热更新，无需重复签名。

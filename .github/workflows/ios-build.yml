@@ -36,10 +36,22 @@ jobs:
       - name: Show Xcode version
         run: xcodebuild -version
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install JS dependencies and typecheck
+        run: |
+          npm ci
+          npm run typecheck
+          echo "export NODE_BINARY=$(command -v node)" > ios/.xcode.env.local
+
       - name: Check novel text and saved books
         run: |
           swiftc Shijuan/Models/{Book,Chapter,RemoteModels,NovelPagePosition}.swift \
-            Shijuan/Services/{MiniHTML,RuleSource,RuleEngine,RemoteCatalog,ProxyConfiguration,FanqieCatalog,BookshelfStore}.swift \
+            Shijuan/Services/{OTAResourceResolver,MiniHTML,RuleSource,RuleEngine,RemoteCatalog,ProxyConfiguration,FanqieCatalog,BookshelfStore}.swift \
             Tests/NovelRegression.swift -o "$RUNNER_TEMP/novel-check"
           "$RUNNER_TEMP/novel-check"
 
@@ -52,10 +64,15 @@ jobs:
         if: inputs.verify_fanqie_live
         run: '"$RUNNER_TEMP/novel-check" --fanqie-live'
 
+      - name: Install CocoaPods dependencies
+        run: |
+          cd ios
+          RCT_USE_RN_DEP=1 pod install
+
       - name: Build app
         run: |
           xcodebuild \
-            -project Shijuan.xcodeproj \
+            -workspace ios/Shijuan.xcworkspace \
             -scheme Shijuan \
             -sdk iphoneos \
             -configuration Release \
@@ -63,6 +80,7 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
             build
 
       - name: Package unsigned IPA
@@ -70,6 +88,7 @@ jobs:
           APP_PATH="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/Shijuan.app"
           IPA_ROOT="$RUNNER_TEMP/ipa"
           test -d "$APP_PATH"
+          test -s "$APP_PATH/main.jsbundle"
           # Continue after build 29 from the old repository, as the new workflow starts at 1.
           /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $((29 + GITHUB_RUN_NUMBER))" "$APP_PATH/Info.plist"
           mkdir -p "$IPA_ROOT/Payload"

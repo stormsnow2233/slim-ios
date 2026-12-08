@@ -1,6 +1,7 @@
 import Foundation
+import Combine
+import UIKit
 import WebKit
-import SwiftUI
 
 /// Best-effort Cloudflare clearance: loads the challenge page in a hidden
 /// WKWebView, waits for the JS challenge to pass, then copies the acquired
@@ -19,6 +20,7 @@ final class CloudflareHandler: ObservableObject {
         func finish(_ ok: Bool) { completion(ok) }
     }
     @Published private(set) var pending: SolvingWindow?
+    private var activeCoordinator: SolverCoordinator?
 
     /// Presents a hidden WebView offscreen and waits for clearance cookies.
     func solve(url: URL, completion: @escaping (Bool) -> Void) {
@@ -27,53 +29,49 @@ final class CloudflareHandler: ObservableObject {
             Task { @MainActor in
                 self?.isSolving = false
                 self?.pending = nil
+                self?.activeCoordinator = nil
                 completion(ok)
             }
         })
     }
 
-    /// Called by the presenting view when the WebView finished navigation.
+    /// Called by the presenting host when the WebView finished navigation.
     func handleNavigationCompletion(success: Bool) {
         pending?.finish(success)
     }
-}
 
-struct CloudflareSolverView: UIViewRepresentable {
-    let url: URL
-    let timeout: TimeInterval
-    let onFinish: (Bool) -> Void
-
-    func makeUIView(context: Context) -> WKWebView {
+    func makeSolverWebView(url: URL, timeout: TimeInterval = 20, onFinish: @escaping (Bool) -> Void) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
-        let webView = WKWebView(frame: .zero, configuration: config)
-        webView.navigationDelegate = context.coordinator
-        context.coordinator.scheduleTimeout(webView: webView)
+        let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 1, height: 1), configuration: config)
+        let coordinator = SolverCoordinator(timeout: timeout, onFinish: onFinish)
+        activeCoordinator = coordinator
+        webView.navigationDelegate = coordinator
+        coordinator.scheduleTimeout(webView: webView)
         webView.load(URLRequest(url: url))
         return webView
     }
 
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
-
-    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
-
-    final class Coordinator: NSObject, WKNavigationDelegate {
-        let parent: CloudflareSolverView
+    final class SolverCoordinator: NSObject, WKNavigationDelegate {
+        private let timeout: TimeInterval
+        private let onFinish: (Bool) -> Void
         private var finished = false
         private var navigations = 0
 
-        init(parent: CloudflareSolverView) { self.parent = parent }
+        init(timeout: TimeInterval, onFinish: @escaping (Bool) -> Void) {
+            self.timeout = timeout
+            self.onFinish = onFinish
+        }
 
         func scheduleTimeout(webView: WKWebView) {
-            DispatchQueue.main.asyncAfter(deadline: .now() + parent.timeout) { [weak self, weak webView] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { [weak self, weak webView] in
+                _ = webView
                 self?.finish(success: false)
             }
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             navigations += 1
-            // Give the JS challenge time to set cookies; after the second
-            // navigation (post-challenge reload) assume clearance.
             let wait = navigations == 1 ? 5.0 : 2.0
             DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
                 self?.finish(success: true)
@@ -96,7 +94,7 @@ struct CloudflareSolverView: UIViewRepresentable {
                     }
                 }
             }
-            parent.onFinish(success)
+            onFinish(success)
         }
     }
 }

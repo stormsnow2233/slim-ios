@@ -382,9 +382,23 @@ enum ComicCatalog {
         return ComicPageList(images: images, referer: URL(string: "https://www.baozimh.com/")!)
     }
 
-    private static let decoderScript = Bundle.main.url(forResource: "ComicPayload", withExtension: "js").flatMap { try? String(contentsOf: $0, encoding: .utf8) }
+    private static let scriptLock = NSLock()
+    private static var scriptCache: (url: URL, modified: Date?, body: String)?
 
-    // Only our bundled parser is executed. Remote HTML and packed dictionaries are input strings.
+    private static var decoderScript: String? {
+        guard let url = OTAResourceResolver.url(forResource: "ComicPayload", withExtension: "js") else { return nil }
+        let mod = (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate]) as? Date
+        scriptLock.lock()
+        defer { scriptLock.unlock() }
+        if let cached = scriptCache, cached.url == url, cached.modified == mod {
+            return cached.body
+        }
+        guard let body = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        scriptCache = (url, mod, body)
+        return body
+    }
+
+    // Only our bundled or OTA-verified parser is executed. Remote HTML and packed dictionaries are input strings.
     private static func payloadFunction(_ name: String, _ input: String) throws -> JSValue? {
         guard let script = decoderScript, let js = JSContext() else { throw ComicFailure("缺少漫画解析器") }
         js.evaluateScript(script)

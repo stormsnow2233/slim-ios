@@ -1,4 +1,6 @@
-import SwiftUI
+import Foundation
+import Combine
+import UIKit
 import BackgroundTasks
 import Network
 import PDFKit
@@ -45,7 +47,7 @@ final class AppState: ObservableObject {
     private let ruleSourcesKey = "shijuan.ios.ruleSources.v1"
 
     private static func loadBuiltinRuleSources() -> [RuleSource] {
-        guard let url = Bundle.main.url(forResource: "builtin_rules", withExtension: "json") else {
+        guard let url = OTAResourceResolver.url(forResource: "builtin_rules", withExtension: "json") else {
             NSLog("Bundled novel source rules are missing.")
             return []
         }
@@ -55,6 +57,21 @@ final class AppState: ObservableObject {
             NSLog("Bundled novel source rules could not be decoded: %@", error.localizedDescription)
             return []
         }
+    }
+
+    func reloadOTAResources() {
+        let builtinRuleSources = Self.loadBuiltinRuleSources().filter { $0.id != "17k" }
+        let builtinIDs = Set(builtinRuleSources.map(\.id))
+        let existing = ruleSources
+        let mergedBuiltins = builtinRuleSources.map { builtin in
+            var copy = builtin
+            if let old = existing.first(where: { $0.id == builtin.id }) {
+                copy.enabled = old.enabled
+            }
+            return copy
+        }
+        ruleSources = mergedBuiltins + existing.filter { !builtinIDs.contains($0.id) && $0.id != "17k" }
+        Wenku8Catalog.reloadEntries()
     }
 
     init() {
@@ -307,6 +324,10 @@ final class AppState: ObservableObject {
         }
     }
 
+    func waitForSearchCompletion() async {
+        await searchTask?.value
+    }
+
     // Some search cards only link to a book. Fetch metadata (not its directory) for visible rows.
     func fillSearchAuthor(_ book: Book) async {
         guard Book.knownAuthor(book.author) == nil, let url = book.sourceURL,
@@ -550,7 +571,6 @@ final class AppState: ObservableObject {
         }
         if bookID == nil {
             URLCache.shared.removeAllCachedResponses()
-            ComicCover.clearCache()
             CoverDiskCache.clear()
             ComicCacheStore.shared.removeAll()
         }

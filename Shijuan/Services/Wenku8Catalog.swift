@@ -16,8 +16,11 @@ enum Wenku8Catalog {
         let latestVolume: String
     }
 
-    private static let entries: [Entry] = {
-        guard let url = Bundle.main.url(forResource: "wenku8_index", withExtension: "tsv"),
+    private static let entriesLock = NSLock()
+    private static var cachedEntries: [Entry] = loadEntries()
+
+    private static func loadEntries() -> [Entry] {
+        guard let url = OTAResourceResolver.url(forResource: "wenku8_index", withExtension: "tsv"),
               let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
         return text.split(whereSeparator: { $0.isNewline }).compactMap { line in
             let fields = line.split(separator: "\t", omittingEmptySubsequences: false)
@@ -30,7 +33,20 @@ enum Wenku8Catalog {
                          author: fields.count > 2 ? String(fields[2]) : "",
                          latestVolume: fields.count > 3 ? String(fields[3]) : "")
         }
-    }()
+    }
+
+    static func reloadEntries() {
+        let fresh = loadEntries()
+        entriesLock.lock()
+        cachedEntries = fresh
+        entriesLock.unlock()
+    }
+
+    private static var entries: [Entry] {
+        entriesLock.lock()
+        defer { entriesLock.unlock() }
+        return cachedEntries
+    }
 
     static func indexedTitle(for id: Int) async -> String? {
         entries.first { $0.id == String(id) }?.title
