@@ -470,7 +470,7 @@ private struct ComicReader: View {
         case .scroll: return "arrow.up.and.down"
         case .slide: return "arrow.left.and.right"
         case .manga: return "arrow.right.to.line"
-        case .curl: return "book.pages"
+        case .curl: return "book"
         }
     }
 

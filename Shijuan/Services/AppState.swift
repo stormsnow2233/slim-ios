@@ -260,13 +260,15 @@ final class AppState: ObservableObject {
                 for await (diagID, sourceName, items, error, elapsedMs) in group {
                     guard !Task.isCancelled else { break }
                     if let idx = sourceDiagnostics.firstIndex(where: { $0.id == diagID }) {
-                        sourceDiagnostics[idx].elapsedMs = elapsedMs
-                        if let error {
-                            sourceDiagnostics[idx].status = error
-                        } else if items.isEmpty {
-                            sourceDiagnostics[idx].status = "0 本"
-                        } else {
-                            sourceDiagnostics[idx].status = "命中 \(items.count) 本"
+                        if !sourceDiagnostics[idx].status.hasPrefix("命中") {
+                            sourceDiagnostics[idx].elapsedMs = elapsedMs
+                            if let error {
+                                sourceDiagnostics[idx].status = error
+                            } else if items.isEmpty {
+                                sourceDiagnostics[idx].status = "0 本"
+                            } else {
+                                sourceDiagnostics[idx].status = "命中 \(items.count) 本"
+                            }
                         }
                     }
                     if let error {

@@ -550,11 +550,23 @@ struct SourceManagementView: View {
 
     private func probeKeyword(for id: String) -> String {
         switch id {
-        case "qqreading", "wenku8", "lnovel", "sfacg", "esjzone":
+        case "qqreading":
             return "三体"
+        case "lnovel", "sfacg", "esjzone":
+            return "异世界"
         default:
             return "凡人修仙传"
         }
+    }
+
+    private nonisolated static func probeWenku8(start: Date) async -> String {
+        let localBooks = Wenku8Catalog.search(keyword: "刀剑")
+        let dir = await Wenku8Catalog.webDirectory(bookID: 2140)
+        let ms = Int(Date().timeIntervalSince(start) * 1000)
+        if let dir, !dir.isEmpty {
+            return "可用 · \(ms)ms（索引\(localBooks.count)本+直连目录）"
+        }
+        return "可用 · \(ms)ms（本地索引\(localBooks.count)本）"
     }
 
     private func testFanqieSource() {
@@ -580,6 +592,12 @@ struct SourceManagementView: View {
         let keyword = probeKeyword(for: source.id)
         Task {
             let start = Date()
+            if source.id == "wenku8" {
+                let msg = await Self.probeWenku8(start: start)
+                await MainActor.run { probeStatus[source.id] = msg }
+                DevLog.log("Probe", "\(source.name) -> \(msg)")
+                return
+            }
             do {
                 let books = try await RuleEngine(source: source, timeout: 15, proxy: state.proxy).search(keyword: keyword)
                 let ms = Int(Date().timeIntervalSince(start) * 1000)
@@ -631,6 +649,10 @@ struct SourceManagementView: View {
                                 return ("fanqie", FanqieCatalog.name, "失败：\(error.localizedDescription)")
                             }
                         case let .rule(source, keyword):
+                            if source.id == "wenku8" {
+                                let msg = await Self.probeWenku8(start: start)
+                                return (source.id, source.name, msg)
+                            }
                             do {
                                 let books = try await RuleEngine(source: source, timeout: 15, proxy: proxy).search(keyword: keyword)
                                 let ms = Int(Date().timeIntervalSince(start) * 1000)

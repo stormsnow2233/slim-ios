@@ -356,13 +356,7 @@ enum NovelText {
     private static let imageMarkerRegex = try? NSRegularExpression(pattern: #"<!--image-->([\s\S]*?)<!--image-->"#)
 
     static func plain(_ raw: String) -> String {
-        var text = stripHTML(raw)
-        if text.contains("<!--image-->"), let regex = imageMarkerRegex {
-            let ns = text as NSString
-            text = regex.stringByReplacingMatches(in: text, range: NSRange(location: 0, length: ns.length), withTemplate: "")
-            text = text.replacingOccurrences(of: #"\n(?:[\t ]*\r?\n){2,}"#, with: "\n\n", options: .regularExpression)
-        }
-        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        stripHTML(raw)
     }
 
     static func richBody(_ raw: String, base: URL? = nil) -> String {
@@ -447,6 +441,10 @@ enum NovelText {
     private static func stripHTML(_ raw: String) -> String {
         var text = decodeEntitiesRepeatedly(raw)
         if text.contains("<") {
+            if text.contains("<!--image-->"), let regex = imageMarkerRegex {
+                let ns = text as NSString
+                text = regex.stringByReplacingMatches(in: text, range: NSRange(location: 0, length: ns.length), withTemplate: "\n")
+            }
             text = text.replacingOccurrences(of: #"(?is)<!--.*?-->|<(script|style|head)\b[^>]*>.*?</\1\s*>"#, with: "", options: .regularExpression)
             text = text.replacingOccurrences(of: #"(?i)<(?:br|hr)\b[^>]*>|</(?:p|div|section|article|li|h[1-6]|tr|blockquote)\s*>"#, with: "\n", options: .regularExpression)
             // Only remove HTML elements. Comparisons and angle-bracketed names in prose are text.
