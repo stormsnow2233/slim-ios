@@ -23,25 +23,33 @@ struct ContentView: View {
     @State private var selectedTab = HomeTab.shelf
     @State private var drawerOpen = false
     @AppStorage("comic.jm.enabled") private var jmEnabled = false
+    @AppStorage("eink.enabled") private var einkEnabled = false
 
     var body: some View {
         ZStack(alignment: .leading) {
-            NavigationStack {
-                Group {
-                    switch selectedTab {
-                    case .shelf: ShelfView(showingImporter: $showingImporter, exportDocument: $exportDocument, showingExporter: $showingExporter, browse: { selectedTab = $0 })
-                    case .search: SearchView()
-                    case .comics, .jm: ComicSearchView(jmOnly: selectedTab == .jm).id(selectedTab)
-                    case .settings: SettingsView()
+            VStack(spacing: 0) {
+                if !state.isOnline && !state.isInReader {
+                    OfflineBanner {
+                        state.refreshNetworkStatus()
                     }
-                }.navigationTitle(selectedTab.title)
-                    .toolbar { ToolbarItem(placement: .navigationBarLeading) {
-                        Button { showDrawer(true) } label: { Label("打开导航", systemImage: "line.3.horizontal") }
-                    } }
-                    .simultaneousGesture(DragGesture(minimumDistance: 35).onEnded { drag in
-                        if drag.startLocation.x < 25 && drag.translation.width > 65 && abs(drag.translation.height) < 45 { showDrawer(true) }
-                    })
-            }.accessibilityHidden(drawerOpen)
+                }
+                NavigationStack {
+                    Group {
+                        switch selectedTab {
+                        case .shelf: ShelfView(showingImporter: $showingImporter, exportDocument: $exportDocument, showingExporter: $showingExporter, browse: { selectedTab = $0 })
+                        case .search: SearchView()
+                        case .comics, .jm: ComicSearchView(jmOnly: selectedTab == .jm).id(selectedTab)
+                        case .settings: SettingsView()
+                        }
+                    }.navigationTitle(selectedTab.title)
+                        .toolbar { ToolbarItem(placement: .navigationBarLeading) {
+                            Button { showDrawer(true) } label: { Label("打开导航", systemImage: "line.3.horizontal") }
+                        } }
+                        .simultaneousGesture(DragGesture(minimumDistance: 35).onEnded { drag in
+                            if drag.startLocation.x < 25 && drag.translation.width > 65 && abs(drag.translation.height) < 45 { showDrawer(true) }
+                        })
+                }.accessibilityHidden(drawerOpen)
+            }
             if drawerOpen {
                 Color.black.opacity(0.36).ignoresSafeArea().onTapGesture { showDrawer(false) }
                 VStack(alignment: .leading, spacing: 8) {
@@ -64,7 +72,7 @@ struct ContentView: View {
                     .transition(.move(edge: .leading)).accessibilityAction(.escape) { showDrawer(false) }
             }
         }
-        .onChange(of: jmEnabled) { if !$0 && selectedTab == .jm { selectedTab = .comics } }
+        .onChange(of: jmEnabled) { enabled in if !enabled && selectedTab == .jm { selectedTab = .comics } }
         .background(CloudflareSolverHost())
         .task {
             guard !didRequestNotifications else { return }
@@ -82,7 +90,30 @@ struct ContentView: View {
         } message: { Text(importError ?? "未知错误") }
     }
 
-    private func showDrawer(_ open: Bool) { withAnimation(.easeOut(duration: 0.18)) { drawerOpen = open } }
+    private func showDrawer(_ open: Bool) {
+        if einkEnabled { drawerOpen = open }
+        else { withAnimation(.easeOut(duration: 0.18)) { drawerOpen = open } }
+    }
+}
+
+private struct OfflineBanner: View {
+    let onRetry: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text("📴 离线模式 · 只显示本机存过的内容")
+                .font(.caption)
+                .lineLimit(1)
+            Spacer()
+            Button("重新检测", action: onRetry)
+                .font(.caption.weight(.medium))
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity)
+        .background(Color.orange.opacity(0.16))
+        .foregroundStyle(.primary)
+    }
 }
 
 private enum HomeTab: String, CaseIterable, Identifiable {
@@ -225,12 +256,28 @@ private struct ShelfView: View {
 
 struct NovelCover: View {
     let book: Book
+    @State private var image: UIImage?
+
     var body: some View {
         RoundedRectangle(cornerRadius: 9).fill(Color.accentColor.opacity(0.13)).aspectRatio(0.71, contentMode: .fit)
-            .overlay { AsyncImage(url: book.coverURL) { phase in
-                if let image = phase.image { image.resizable().scaledToFill() }
-                else { Text(book.title).font(.caption.weight(.medium)).lineLimit(3).multilineTextAlignment(.center).padding(6) }
-            } }.clipShape(RoundedRectangle(cornerRadius: 9)).accessibilityHidden(true)
+            .overlay {
+                if let image {
+                    Image(uiImage: image).resizable().scaledToFill()
+                } else {
+                    Text(book.title).font(.caption.weight(.medium)).lineLimit(3).multilineTextAlignment(.center).padding(6)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 9))
+            .accessibilityHidden(true)
+            .task(id: book.coverURL) {
+                guard let url = book.coverURL else { image = nil; return }
+                if let cached = CoverDiskCache.loadImage(for: url) {
+                    image = cached
+                    return
+                }
+                let fetched = await CoverDiskCache.fetchAndCache(url: url, referer: NovelText.imageReferer(for: url))
+                if !Task.isCancelled { image = fetched }
+            }
     }
 }
 
@@ -240,6 +287,7 @@ private struct SearchView: View {
     @State private var history = UserDefaults.standard.stringArray(forKey: "novel.search.history") ?? []
     @State private var selectedBook: UUID?
     @State private var showingDetail = false
+    @AppStorage("dev.enabled") private var devEnabled = false
     private let recommendations = ["诡秘之主", "道诡异仙", "十日终焉", "斗破苍穹", "剑来", "狼与香辛料", "全职高手", "三体", "凡人修仙传"]
 
     private struct Match: Identifiable { let id: String; var editions: [Book] }
@@ -268,6 +316,25 @@ private struct SearchView: View {
             if state.isSearching { ProgressView().controlSize(.small).accessibilityLabel("仍在搜索其他书源") }
             if let error = state.fanqieSearchError {
                 Text(error).font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if devEnabled && !state.sourceDiagnostics.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(state.sourceDiagnostics) { diag in
+                            let suffix = diag.elapsedMs.map { " \($0)ms" } ?? ""
+                            Text("\(diag.name): \(diag.status)\(suffix)")
+                                .font(.caption2)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(
+                                    diag.status.hasPrefix("命中") ? Color.green.opacity(0.15) :
+                                    diag.status == "搜索中…" ? Color.accentColor.opacity(0.14) :
+                                    Color.secondary.opacity(0.12),
+                                    in: Capsule()
+                                )
+                        }
+                    }
+                }
             }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
@@ -309,7 +376,7 @@ private struct SearchView: View {
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 8)
             }.id(state.searched).scrollDismissesKeyboard(.interactively)
         }.padding(.horizontal, 16)
-        .onChange(of: state.searchText) { if $0.isEmpty { state.searchRemote() } }
+        .onChange(of: state.searchText) { value in if value.isEmpty { state.searchRemote() } }
         .navigationDestination(isPresented: $showingDetail) { if let selectedBook { BookDetailView(bookID: selectedBook) } }
     }
 
@@ -374,12 +441,30 @@ struct SourceManagementView: View {
     @EnvironmentObject private var state: AppState
     @State private var probeStatus: [String: String] = [:]
     @State private var probing = false
+    @State private var probeCompleted = 0
+    @State private var probeTotal = 0
 
     var body: some View {
         Form {
             Section("电子书") { Toggle("Z-Library", isOn: $state.zlibEnabled) }
             Section("小说书源") {
-                Toggle(FanqieCatalog.name, isOn: $state.fanqieEnabled)
+                HStack {
+                    VStack(alignment: .leading) {
+                        Text(FanqieCatalog.name)
+                        if let status = probeStatus["fanqie"] {
+                            Text(status)
+                                .font(.caption2)
+                                .foregroundStyle(status.hasPrefix("可用") ? .green : status == "测试中…" ? .secondary : .red)
+                        }
+                    }
+                    Spacer()
+                    Button("测试") { testFanqieSource() }
+                        .buttonStyle(.borderless)
+                        .font(.caption)
+                        .disabled(probing)
+                    Toggle("启用", isOn: $state.fanqieEnabled)
+                        .labelsHidden()
+                }
             }
             customSourcesSection
             ruleSourcesSection
@@ -387,7 +472,7 @@ struct SourceManagementView: View {
         .navigationTitle("书源管理")
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
-                Button(probing ? "测试中…" : "全部测试") { testAllSources() }
+                Button(probing ? "测试中 \(probeCompleted)/\(probeTotal)" : "全部测试") { testAllSources() }
                     .disabled(probing)
             }
         }
@@ -427,7 +512,7 @@ struct SourceManagementView: View {
                 if let status {
                     Text(status)
                         .font(.caption2)
-                        .foregroundStyle(status.hasPrefix("可用") ? .green : .red)
+                        .foregroundStyle(status.hasPrefix("可用") ? .green : status == "测试中…" ? .secondary : .red)
                 }
             }
             Spacer()
@@ -447,7 +532,7 @@ struct SourceManagementView: View {
                 if let status {
                     Text(status)
                         .font(.caption2)
-                        .foregroundStyle(status.hasPrefix("可用") ? .green : .red)
+                        .foregroundStyle(status.hasPrefix("可用") ? .green : status == "测试中…" ? .secondary : .red)
                 }
             }
             Spacer()
@@ -472,21 +557,39 @@ struct SourceManagementView: View {
         }
     }
 
+    private func testFanqieSource() {
+        probeStatus["fanqie"] = "测试中…"
+        Task {
+            let start = Date()
+            do {
+                let books = try await FanqieCatalog().search(keyword: "剑来")
+                let ms = Int(Date().timeIntervalSince(start) * 1000)
+                let msg = books.isEmpty ? "失败：无搜索结果" : "可用 · \(ms)ms（\(books.count)本）"
+                await MainActor.run { probeStatus["fanqie"] = msg }
+                DevLog.log("Probe", "番茄小说 -> \(msg)")
+            } catch {
+                let msg = "失败：\(error.localizedDescription)"
+                await MainActor.run { probeStatus["fanqie"] = msg }
+                DevLog.log("Probe", "番茄小说 -> \(msg)")
+            }
+        }
+    }
+
     private func testRuleSource(_ source: RuleSource) {
         probeStatus[source.id] = "测试中…"
         let keyword = probeKeyword(for: source.id)
         Task {
             let start = Date()
             do {
-                let books = try await RuleEngine(source: source, proxy: state.proxy).search(keyword: keyword)
+                let books = try await RuleEngine(source: source, timeout: 15, proxy: state.proxy).search(keyword: keyword)
                 let ms = Int(Date().timeIntervalSince(start) * 1000)
-                await MainActor.run {
-                    probeStatus[source.id] = books.isEmpty ? "失败：无搜索结果" : "可用 · \(ms)ms（\(books.count)本）"
-                }
+                let msg = books.isEmpty ? "失败：无搜索结果" : "可用 · \(ms)ms（\(books.count)本）"
+                await MainActor.run { probeStatus[source.id] = msg }
+                DevLog.log("Probe", "\(source.name) -> \(msg)")
             } catch {
-                await MainActor.run {
-                    probeStatus[source.id] = "失败：\(error.localizedDescription)"
-                }
+                let msg = "失败：\(error.localizedDescription)"
+                await MainActor.run { probeStatus[source.id] = msg }
+                DevLog.log("Probe", "\(source.name) -> \(msg)")
             }
         }
     }
@@ -497,35 +600,66 @@ struct SourceManagementView: View {
         let rules = state.ruleSources
         let customs = state.sources
         let proxy = state.proxy
+        probeCompleted = 0
+        probeTotal = 1 + rules.count + customs.count
+        probeStatus["fanqie"] = "测试中…"
+        for r in rules { probeStatus[r.id] = "测试中…" }
+        for c in customs { probeStatus[c.id.uuidString] = "测试中…" }
+
+        enum ProbeTarget: Sendable {
+            case fanqie
+            case rule(RuleSource, String)
+            case custom(SourceDescriptor)
+        }
+        var queue: [ProbeTarget] = [.fanqie]
+        queue += rules.map { .rule($0, probeKeyword(for: $0.id)) }
+        queue += customs.map { .custom($0) }
+
         Task {
-            await withTaskGroup(of: (String, String).self) { group in
-                for source in rules {
-                    let keyword = probeKeyword(for: source.id)
+            await withTaskGroup(of: (String, String, String).self) { group in
+                var iterator = queue.makeIterator()
+                func enqueue(_ item: ProbeTarget) {
                     group.addTask {
                         let start = Date()
-                        do {
-                            let books = try await RuleEngine(source: source, proxy: proxy).search(keyword: keyword)
-                            let ms = Int(Date().timeIntervalSince(start) * 1000)
-                            return (source.id, books.isEmpty ? "失败：无搜索结果" : "可用 · \(ms)ms（\(books.count)本）")
-                        } catch {
-                            return (source.id, "失败：\(error.localizedDescription)")
+                        switch item {
+                        case .fanqie:
+                            do {
+                                let books = try await FanqieCatalog().search(keyword: "剑来")
+                                let ms = Int(Date().timeIntervalSince(start) * 1000)
+                                return ("fanqie", FanqieCatalog.name, books.isEmpty ? "失败：无搜索结果" : "可用 · \(ms)ms（\(books.count)本）")
+                            } catch {
+                                return ("fanqie", FanqieCatalog.name, "失败：\(error.localizedDescription)")
+                            }
+                        case let .rule(source, keyword):
+                            do {
+                                let books = try await RuleEngine(source: source, timeout: 15, proxy: proxy).search(keyword: keyword)
+                                let ms = Int(Date().timeIntervalSince(start) * 1000)
+                                return (source.id, source.name, books.isEmpty ? "失败：无搜索结果" : "可用 · \(ms)ms（\(books.count)本）")
+                            } catch {
+                                return (source.id, source.name, "失败：\(error.localizedDescription)")
+                            }
+                        case let .custom(source):
+                            do {
+                                let books = try await RemoteCatalog(proxyBaseURL: source.baseURL).search(keyword: "凡人修仙传", sourceName: source.name)
+                                let ms = Int(Date().timeIntervalSince(start) * 1000)
+                                return (source.id.uuidString, source.name, books.isEmpty ? "失败：无搜索结果" : "可用 · \(ms)ms（\(books.count)本）")
+                            } catch {
+                                return (source.id.uuidString, source.name, "失败：\(error.localizedDescription)")
+                            }
                         }
                     }
                 }
-                for source in customs {
-                    group.addTask {
-                        let start = Date()
-                        do {
-                            let books = try await RemoteCatalog(proxyBaseURL: source.baseURL).search(keyword: "凡人修仙传", sourceName: source.name)
-                            let ms = Int(Date().timeIntervalSince(start) * 1000)
-                            return (source.id.uuidString, books.isEmpty ? "失败：无搜索结果" : "可用 · \(ms)ms（\(books.count)本）")
-                        } catch {
-                            return (source.id.uuidString, "失败：\(error.localizedDescription)")
-                        }
-                    }
+                for _ in 0..<6 {
+                    guard let next = iterator.next() else { break }
+                    enqueue(next)
                 }
-                for await (id, msg) in group {
-                    await MainActor.run { probeStatus[id] = msg }
+                for await (id, name, msg) in group {
+                    await MainActor.run {
+                        probeStatus[id] = msg
+                        probeCompleted += 1
+                    }
+                    DevLog.log("Probe", "\(name) -> \(msg)")
+                    if let next = iterator.next() { enqueue(next) }
                 }
             }
             await MainActor.run { probing = false }

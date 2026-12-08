@@ -1,12 +1,13 @@
 import SwiftUI
 import PhotosUI
+import UIKit
 
 struct SettingsView: View {
     @EnvironmentObject private var state: AppState
     private let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "–"
     private let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "–"
     @AppStorage("comic.jm.enabled") private var special = false
-    @AppStorage("comic.reader.vertical") private var vertical = true
+    @AppStorage("comic.reader.mode") private var comicModeRaw = PageTurnMode.scroll.rawValue
     @AppStorage("comic.reader.zoom") private var zoom = true
     @State private var taps = 0
     @State private var lastTap = Date.distantPast
@@ -21,8 +22,17 @@ struct SettingsView: View {
             }
             Section("小说阅读偏好") { NovelPreferences() }
             Section("漫画阅读偏好") {
-                Toggle("上下滚动浏览", isOn: $vertical)
+                Picker("翻页方式", selection: $comicModeRaw) {
+                    ForEach(PageTurnMode.allCases) { item in
+                        Text(item.title).tag(item.rawValue)
+                    }
+                }
                 Toggle("手势缩放", isOn: $zoom)
+            }
+            Section("实验性功能") {
+                NavigationLink("实验性功能（电子书模式 · 开发者日志）") {
+                    ExperimentalSettingsView()
+                }
             }
             Section("网络与存储") {
                 NavigationLink("网络设置") { NetworkSettings(config: state.proxy) }
@@ -37,7 +47,11 @@ struct SettingsView: View {
                 Link("查看 GitHub 开源仓库", destination: URL(string: "https://github.com/stormsnow2233/slim-ios")!)
                 NavigationLink("关于") { AboutView(version: version) }
             }
-        }.confirmationDialog("清空小说和漫画的搜索词？", isPresented: $clearHistory) {
+        }
+        .onChange(of: comicModeRaw) { raw in
+            UserDefaults.standard.set(raw == PageTurnMode.scroll.rawValue, forKey: "comic.reader.vertical")
+        }
+        .confirmationDialog("清空小说和漫画的搜索词？", isPresented: $clearHistory) {
             Button("清空搜索历史", role: .destructive) {
                 for key in ["novel.search.history", "comic.search.history", "comic.special.search.history"] { UserDefaults.standard.removeObject(forKey: key) }
                 historyCleared = true
@@ -115,24 +129,40 @@ struct NovelPreferences: View {
     @EnvironmentObject private var background: NovelBackground
     @AppStorage("reader.fontSize") private var size = 19.0
     @AppStorage("reader.lineHeight") private var lineHeight = 1.75
-    @AppStorage("reader.paged") private var paged = true
+    @AppStorage("reader.pageMode") private var pageModeRaw = PageTurnMode.slide.rawValue
     @AppStorage("reader.theme") private var theme = 0
     @AppStorage("reader.showProgress") private var showProgress = false
     @State private var photo: PhotosPickerItem?
     @State private var errorMessage = ""
     @State private var showsError = false
 
+    private var mode: PageTurnMode { PageTurnMode(rawValue: pageModeRaw) ?? .slide }
+
     var body: some View {
         Text("正文字号 · \(Int(size))"); Slider(value: $size, in: 14...30, step: 1)
         Text("正文行距 · \(lineHeight, specifier: "%.2f") 倍"); Slider(value: $lineHeight, in: 1.2...2.4, step: 0.05)
-        Picker("翻页模式", selection: $paged) { Text("上下滚动").tag(false); Text("左右翻页").tag(true) }
-        if paged {
-            Text("读到本章末页后，继续左滑进入下一章。")
-                .font(.footnote).foregroundStyle(.secondary)
+        Picker("翻页方式", selection: $pageModeRaw) {
+            ForEach(PageTurnMode.allCases) { item in
+                Text(item.title).tag(item.rawValue)
+            }
         }
+        .onChange(of: pageModeRaw) { raw in
+            UserDefaults.standard.set(raw != PageTurnMode.scroll.rawValue, forKey: "reader.paged")
+        }
+        Text(modeDescription)
+            .font(.footnote).foregroundStyle(.secondary)
         backgroundSettings
         Toggle("显示阅读进度", isOn: $showProgress)
         Button("恢复默认") { removeBackground(resetPreferences: true) }.disabled(photo != nil)
+    }
+
+    private var modeDescription: String {
+        switch mode {
+        case .scroll: return "上下连续滚动浏览；切换为翻页模式时会自动保留当前阅读位置。"
+        case .slide: return "读到本章末页后，继续左滑进入下一章。"
+        case .manga: return "日漫习惯从右向左（RTL）翻页，左右点击热区同步对调。"
+        case .curl: return "原生仿真纸张卷页翻书动画，支持插图分页预览与逐页震动进度条。"
+        }
     }
 
     @ViewBuilder private var backgroundSettings: some View {
@@ -187,7 +217,8 @@ struct NovelPreferences: View {
             if resetPreferences {
                 size = 19
                 lineHeight = 1.75
-                paged = true
+                pageModeRaw = PageTurnMode.slide.rawValue
+                UserDefaults.standard.set(true, forKey: "reader.paged")
                 theme = 0
             }
         } catch {
@@ -287,21 +318,158 @@ private struct NetworkSettings: View {
 
 private struct CacheSettings: View {
     @EnvironmentObject private var state: AppState
-    @State private var selected: UUID?
+    @State private var selectedBookID: UUID?
+    @State private var selectedComicURL: URL?
     @State private var confirm = false
     @State private var bytes = 0
+    @State private var cachedComics: [(comic: ComicItem, episodeCount: Int, bytes: Int64)] = []
+
     private var cached: [Book] { state.books.filter { !$0.isImported && $0.sourceURL != nil && $0.chapters.contains(where: \.isCached) } }
+
     var body: some View {
         Form {
             Section("已缓存的在线小说") {
                 if cached.isEmpty { Text("暂无缓存章节").foregroundStyle(.secondary) }
-                ForEach(cached) { book in Button { selected = book.id; confirm = true } label: { LabeledContent(book.title, value: "\(book.chapters.filter(\.isCached).count) 章") } }
+                ForEach(cached) { book in
+                    Button {
+                        selectedBookID = book.id
+                        selectedComicURL = nil
+                        confirm = true
+                    } label: {
+                        LabeledContent(book.title, value: "\(book.chapters.filter(\.isCached).count) 章")
+                    }
+                }
+            }
+            Section("已缓存的离线漫画") {
+                if cachedComics.isEmpty { Text("暂无离线漫画").foregroundStyle(.secondary) }
+                ForEach(cachedComics, id: \.comic.url) { item in
+                    Button {
+                        selectedComicURL = item.comic.url
+                        selectedBookID = nil
+                        confirm = true
+                    } label: {
+                        LabeledContent(
+                            item.comic.title,
+                            value: "\(item.episodeCount) 话 · \(ByteCountFormatter.string(fromByteCount: item.bytes, countStyle: .file))"
+                        )
+                    }
+                }
             }
             Section("图片与网络缓存") { Text(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)) }
-            Button("清理全部在线缓存", role: .destructive) { selected = nil; confirm = true }
-        }.navigationTitle("缓存管理").onAppear { bytes = URLCache.shared.currentDiskUsage }
-        .confirmationDialog("清理\(selected == nil ? "全部在线缓存" : "这本书的缓存")？", isPresented: $confirm) {
-            Button("清理", role: .destructive) { state.clearRemoteCache(bookID: selected); bytes = URLCache.shared.currentDiskUsage }
-        } message: { Text("保留本地导入的书、书架、目录和阅读进度。在线正文可再次下载。") }
+            Button("清理全部在线缓存", role: .destructive) {
+                selectedBookID = nil
+                selectedComicURL = nil
+                confirm = true
+            }
+        }
+        .navigationTitle("缓存管理")
+        .onAppear { reloadSummary() }
+        .confirmationDialog(
+            selectedBookID != nil ? "清理这本书的小说缓存？" :
+                selectedComicURL != nil ? "清理这部漫画的离线缓存？" : "清理全部在线与离线缓存？",
+            isPresented: $confirm
+        ) {
+            Button("清理", role: .destructive) {
+                if let comicURL = selectedComicURL {
+                    ComicCacheStore.shared.removeComic(comicURL: comicURL)
+                } else {
+                    state.clearRemoteCache(bookID: selectedBookID)
+                }
+                reloadSummary()
+            }
+        } message: { Text("保留本地导入的书、书架、目录和阅读进度。在线内容可再次下载。") }
+    }
+
+    private func reloadSummary() {
+        bytes = URLCache.shared.currentDiskUsage
+        cachedComics = ComicCacheStore.shared.cachedComicsSummary()
+    }
+}
+
+private struct ExperimentalSettingsView: View {
+    @AppStorage("eink.enabled") private var einkEnabled = false
+    @AppStorage("eink.panel") private var einkPanel = "oled"
+    @AppStorage("eink.lcdDark") private var einkLcdDark = false
+    @AppStorage("dev.enabled") private var devEnabled = false
+    @ObservedObject private var devLog = DevLog.shared
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("电子书模式（Kindle 墨水屏）", isOn: $einkEnabled)
+                if einkEnabled {
+                    Picker("屏幕材质", selection: $einkPanel) {
+                        Text("OLED（纯黑省电）").tag("oled")
+                        Text("LCD（纯白/纯黑可选）").tag("lcd")
+                    }
+                    if einkPanel == "lcd" {
+                        Picker("LCD 阅读背景", selection: $einkLcdDark) {
+                            Text("白色背景").tag(false)
+                            Text("黑色背景").tag(true)
+                        }
+                    }
+                }
+            } header: {
+                Text("Kindle 墨水屏模式")
+            } footer: {
+                Text("开启后完全关闭页面过渡、弹窗与翻页动画，自动降低屏幕亮度，并将阅读底色切换为极致省电样式（切回后台或关闭后自动恢复亮度）。")
+            }
+
+            Section {
+                Toggle("开发者模式", isOn: $devEnabled)
+                NavigationLink("调试日志（\(devLog.entries.count) 条）") {
+                    DevLogView()
+                }
+            } header: {
+                Text("开发者工具")
+            } footer: {
+                Text("开启后将在多源搜索框下方实时展示各书源耗时、结果数与失败原因，并可在调试日志中一键复制链路记录。")
+            }
+        }
+        .navigationTitle("实验性功能")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct DevLogView: View {
+    @ObservedObject private var devLog = DevLog.shared
+    @State private var copied = false
+
+    var body: some View {
+        Group {
+            if devLog.entries.isEmpty {
+                VStack(spacing: 10) {
+                    Text("暂无调试日志")
+                        .foregroundStyle(.secondary)
+                    Text("在搜书、测源或缓存章节时会自动记录运行链路。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    Text(devLog.exportText())
+                        .font(.system(size: 11, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(14)
+                }
+            }
+        }
+        .navigationTitle("调试日志")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
+                if !devLog.entries.isEmpty {
+                    Button(copied ? "已复制" : "复制") {
+                        UIPasteboard.general.string = devLog.exportText()
+                        copied = true
+                    }
+                    Button("清空", role: .destructive) {
+                        devLog.clear()
+                    }
+                }
+            }
+        }
     }
 }

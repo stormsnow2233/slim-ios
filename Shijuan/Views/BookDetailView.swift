@@ -4,12 +4,15 @@ struct BookDetailView: View {
     @EnvironmentObject private var state: AppState
     let bookID: UUID
     @State private var isCaching = false
+    @State private var cacheDone = 0
+    @State private var cacheTotal = 0
     @State private var cacheError: String?
     @State private var isLoadingDetail = false
     @State private var detailError: String?
     @State private var expanded = false
     @State private var descending = false
     @State private var directory = false
+    @State private var selectiveCache = false
     @State private var chapterFilter = ""
     @State private var selectedChapter = 0
     @State private var reading = false
@@ -19,6 +22,7 @@ struct BookDetailView: View {
     var body: some View {
         Group {
             if let book {
+                let orderedChapters = descending ? Array(book.chapters.reversed()) : book.chapters
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 16) {
                         HStack(alignment: .top, spacing: 16) {
@@ -42,7 +46,14 @@ struct BookDetailView: View {
                         }
                         HStack {
                             if !book.isImported && book.sourceURL != nil {
-                                Button { var updated = book; updated.isShelved = !book.onShelf; state.updateBook(updated) } label: {
+                                Button {
+                                    var updated = book
+                                    updated.isShelved = !book.onShelf
+                                    state.updateBook(updated)
+                                    if updated.onShelf && updated.chapters.isEmpty {
+                                        Task { await loadDetail() }
+                                    }
+                                } label: {
                                     Label(book.onShelf ? "已在书架" : "加入书架", systemImage: book.onShelf ? "bookmark.fill" : "bookmark")
                                 }
                             }
@@ -67,7 +78,16 @@ struct BookDetailView: View {
                         } else if let detailError {
                             Text(detailError).font(.subheadline).foregroundStyle(.secondary)
                         }
-                        ForEach(Array((descending ? Array(book.chapters.reversed()) : book.chapters).prefix(12))) { chapter in
+                        let previewList = Array(orderedChapters.prefix(12))
+                        ForEach(previewList.indices, id: \.self) { idx in
+                            let chapter = previewList[idx]
+                            let prevVol = idx > 0 ? previewList[idx - 1].volume : nil
+                            if let vol = chapter.volume, !vol.isEmpty, vol != prevVol {
+                                Text(vol)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Color.accentColor)
+                                    .padding(.top, idx == 0 ? 0 : 4)
+                            }
                             chapterRow(chapter, current: book.currentChapterID)
                         }
                         if book.chapters.count > 12 { Button("查看全部 \(book.chapters.count) 章") { directory = true } }
@@ -75,22 +95,45 @@ struct BookDetailView: View {
                 }
                 .sheet(isPresented: $directory) {
                     NavigationStack {
+                        let filtered = orderedChapters.filter { chapterFilter.isEmpty || $0.title.localizedCaseInsensitiveContains(chapterFilter) || ($0.volume?.localizedCaseInsensitiveContains(chapterFilter) ?? false) }
                         List {
-                            ForEach((descending ? Array(book.chapters.reversed()) : book.chapters).filter { chapterFilter.isEmpty || $0.title.localizedCaseInsensitiveContains(chapterFilter) }) { chapter in
+                            ForEach(filtered.indices, id: \.self) { idx in
+                                let chapter = filtered[idx]
+                                let prevVol = idx > 0 ? filtered[idx - 1].volume : nil
+                                if let vol = chapter.volume, !vol.isEmpty, vol != prevVol {
+                                    Text(vol)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(Color.accentColor)
+                                }
                                 chapterRow(chapter, current: book.currentChapterID)
                             }
                         }
-                        .searchable(text: $chapterFilter, prompt: "搜索章节").navigationTitle("目录").navigationBarTitleDisplayMode(.inline)
+                        .searchable(text: $chapterFilter, prompt: "搜索章节或卷名").navigationTitle("目录").navigationBarTitleDisplayMode(.inline)
                         .toolbar { Button("完成") { directory = false } }
+                    }
+                }
+                .sheet(isPresented: $selectiveCache) {
+                    NovelChapterCacheSheet(book: book) { targetIDs, removeIDs in
+                        if !removeIDs.isEmpty {
+                            state.removeCachedChapters(bookID: book.id, chapterIDs: removeIDs)
+                        }
+                        if !targetIDs.isEmpty {
+                            runCacheTask {
+                                await state.cacheChapters(bookID: book.id, chapterIDs: targetIDs) { done, total in
+                                    cacheDone = done
+                                    cacheTotal = total
+                                }
+                            }
+                        }
                     }
                 }
                 .navigationDestination(isPresented: $reading) { ReaderView(bookID: book.id, chapterID: selectedChapter) }
                 .navigationTitle("详情")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    if FanqieCatalog.bookURL(for: book) != nil && !book.chapters.isEmpty {
+                    if !book.isImported && book.sourceURL != nil && !book.chapters.isEmpty && book.sourceName != SiteProxy.zlib.name {
                         ToolbarItem(placement: .navigationBarTrailing) {
-                            Button("刷新目录") { Task { await loadDetail() } }.disabled(isLoadingDetail)
+                            Button("刷新目录") { Task { await loadDetail(force: true) } }.disabled(isLoadingDetail)
                         }
                     }
                 }
@@ -103,21 +146,37 @@ struct BookDetailView: View {
         }
     }
 
-    private func loadDetail() async {
+    private func loadDetail(force: Bool = false) async {
         guard !isLoadingDetail else { return }
         isLoadingDetail = true; detailError = nil
         defer { isLoadingDetail = false }
-        do { try await state.loadDetailForBook(bookID: bookID) }
+        do { try await state.loadDetailForBook(bookID: bookID, forceRefresh: force) }
         catch { if !Task.isCancelled { detailError = error.localizedDescription } }
     }
 
     private func chapterRow(_ chapter: Chapter, current: Int?) -> some View {
         Button { read(chapter) } label: {
-            HStack {
-                Text(chapter.title); Spacer()
-                if chapter.id == current { Text("读到这").font(.caption).foregroundStyle(Color.accentColor) }
-                if chapter.isCached { Image(systemName: "checkmark.circle").foregroundStyle(.secondary) }
-                else if chapter.isLocked == true { Image(systemName: "lock").accessibilityLabel("未开放正文") }
+            HStack(spacing: 8) {
+                Text(chapter.title).lineLimit(1)
+                Spacer()
+                if chapter.id == current {
+                    Text("上次读到")
+                        .font(.caption2.weight(.medium))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.accentColor.opacity(0.14), in: Capsule())
+                        .foregroundStyle(Color.accentColor)
+                }
+                if chapter.isCached {
+                    Text("已缓存")
+                        .font(.caption2.weight(.medium))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.green.opacity(0.16), in: Capsule())
+                        .foregroundStyle(.green)
+                } else if chapter.isLocked == true {
+                    Image(systemName: "lock").accessibilityLabel("未开放正文")
+                }
             }.padding(.vertical, 4).contentShape(Rectangle())
         }.buttonStyle(.plain)
     }
@@ -127,14 +186,31 @@ struct BookDetailView: View {
         let locked = book.chapters.filter { $0.isLocked == true && !$0.isCached }.count
         return HStack {
             Image(systemName: "arrow.down.circle")
-            VStack(alignment: .leading) {
-                Text("已缓存 \(cached) / \(book.chapters.count - locked) 章")
+            VStack(alignment: .leading, spacing: 2) {
+                if isCaching && cacheTotal > 0 {
+                    Text("正在缓存 · \(cacheDone) / \(cacheTotal) 章")
+                } else {
+                    Text("已缓存 \(cached) / \(max(0, book.chapters.count - locked)) 章")
+                }
                 if locked > 0 { Text("\(locked) 章未开放正文").font(.caption).foregroundStyle(.secondary) }
             }
             Spacer()
-            if isCaching { Button("暂停") { state.pauseCaching() } }
-            else if state.isCachingPaused { Button("恢复") { cacheError = nil; state.resumeCaching() } }
-            else if book.chapters.contains(where: \.needsCache) { Button(locked > 0 ? "缓存可读章节" : "整本缓存") { cacheRemaining() } }
+            if isCaching {
+                Button("暂停") { state.pauseCaching() }
+            } else if state.isCachingPaused {
+                Button("恢复") {
+                    cacheError = nil
+                    state.resumeCaching()
+                }
+            } else {
+                Menu("缓存") {
+                    if book.chapters.contains(where: \.needsCache) {
+                        Button("全卷下载") { cacheRemaining() }
+                    }
+                    Button("分卷下载 / 管理") { selectiveCache = true }
+                    Button("更新下载") { updateAndCache() }
+                }
+            }
         }.font(.subheadline).padding(12).background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
     }
 
@@ -142,14 +218,128 @@ struct BookDetailView: View {
         selectedChapter = chapter.id; directory = false; reading = true
     }
 
-    private func cacheRemaining() {
-        guard let current = book else { return }
+    private func runCacheTask(_ work: @escaping @MainActor () async -> String?) {
+        guard !isCaching else { return }
         isCaching = true
+        cacheDone = 0
+        cacheTotal = 0
         cacheError = nil
         Task {
-            let failure = await state.cacheRemaining(bookID: current.id)
-            if FanqieCatalog.bookURL(for: current) != nil { cacheError = failure }
+            let failure = await work()
+            if let current = book, FanqieCatalog.bookURL(for: current) != nil {
+                cacheError = failure
+            } else if let failure, cacheError == nil {
+                cacheError = failure
+            }
             isCaching = false
+        }
+    }
+
+    private func cacheRemaining() {
+        guard let current = book else { return }
+        let targetIDs = Set(current.chapters.filter(\.needsCache).map(\.id))
+        runCacheTask {
+            await state.cacheChapters(bookID: current.id, chapterIDs: targetIDs) { done, total in
+                cacheDone = done
+                cacheTotal = total
+            }
+        }
+    }
+
+    private func updateAndCache() {
+        guard let current = book else { return }
+        runCacheTask {
+            await state.updateAndCacheBook(bookID: current.id) { done, total in
+                cacheDone = done
+                cacheTotal = total
+            }
+        }
+    }
+}
+
+private struct NovelChapterCacheSheet: View {
+    let book: Book
+    let onApply: (_ downloadIDs: Set<Int>, _ removeIDs: Set<Int>) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var selected: Set<Int>
+    @State private var filter = ""
+
+    private let originallyCached: Set<Int>
+
+    init(book: Book, onApply: @escaping (_ downloadIDs: Set<Int>, _ removeIDs: Set<Int>) -> Void) {
+        self.book = book
+        self.onApply = onApply
+        let cachedSet = Set(book.chapters.filter(\.isCached).map(\.id))
+        self.originallyCached = cachedSet
+        _selected = State(initialValue: cachedSet)
+    }
+
+    private var readableIDs: Set<Int> {
+        Set(book.chapters.filter { $0.url != nil && $0.isLocked != true }.map(\.id))
+    }
+
+    private var filteredChapters: [Chapter] {
+        if filter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return book.chapters }
+        return book.chapters.filter {
+            $0.title.localizedCaseInsensitiveContains(filter)
+                || ($0.volume?.localizedCaseInsensitiveContains(filter) ?? false)
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(filteredChapters) { chapter in
+                    let isReadable = chapter.url != nil && chapter.isLocked != true
+                    let isChecked = selected.contains(chapter.id)
+                    Button {
+                        guard isReadable else { return }
+                        if isChecked { selected.remove(chapter.id) }
+                        else { selected.insert(chapter.id) }
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: isChecked ? "checkmark.circle.fill" : "circle")
+                                .foregroundStyle(isReadable ? (isChecked ? Color.accentColor : .secondary) : .quaternary)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(chapter.title).foregroundStyle(isReadable ? .primary : .secondary)
+                                if let vol = chapter.volume, !vol.isEmpty {
+                                    Text(vol).font(.caption2).foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer()
+                            if originallyCached.contains(chapter.id) {
+                                Text("已缓存").font(.caption2).foregroundStyle(.green)
+                            }
+                        }
+                    }
+                    .disabled(!isReadable)
+                }
+            }
+            .searchable(text: $filter, prompt: "筛选章节或分卷")
+            .navigationTitle("分卷缓存 (\(selected.count)/\(book.chapters.count))")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItemGroup(placement: .bottomBar) {
+                    Button("全选可读") { selected = readableIDs }
+                    Button("反选") {
+                        selected = readableIDs.subtracting(selected)
+                    }
+                    Spacer()
+                    Button("清空已选") { selected.removeAll() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("应用") {
+                        let toDownload = selected.subtracting(originallyCached)
+                        let toRemove = originallyCached.subtracting(selected)
+                        dismiss()
+                        onApply(toDownload, toRemove)
+                    }
+                }
+            }
         }
     }
 }

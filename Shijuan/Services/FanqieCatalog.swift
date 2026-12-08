@@ -108,7 +108,7 @@ struct FanqieCatalog {
         if chapter.access.isLocked == true { throw Failure.locked }
         guard chapter.access.isLocked == false, let markup = chapter.content else { throw Failure.emptyChapter }
         let fragment = markup.replacingOccurrences(of: #"(?is)^.*?<body\b[^>]*>"#, with: "", options: .regularExpression)
-        let plain = NovelText.plain(fragment)
+        let plain = NovelText.richBody(fragment, base: chapterURL)
         guard !plain.isEmpty else { throw Failure.emptyChapter }
         guard Self.hasPrivateUse(plain) else { return plain }
         guard page.contains("\(Self.fontRevision).woff2") else { throw Failure.unsupportedFont }

@@ -169,6 +169,15 @@ enum ComicHistory {
         if let data = try? JSONEncoder().encode(items) { UserDefaults.standard.set(data, forKey: key) }
     }
 
+    static func updateMetadata(_ item: ComicItem) {
+        var list = saved
+        guard let idx = list.firstIndex(where: { $0.id == item.id }) else { return }
+        var merged = item
+        if merged.coverURL == nil { merged.coverURL = list[idx].coverURL }
+        list[idx] = merged
+        if let data = try? JSONEncoder().encode(list) { UserDefaults.standard.set(data, forKey: key) }
+    }
+
     static func items(for sources: [ComicSourceEntry]) -> [ComicItem] {
         let defaults = UserDefaults.standard
         let legacy = sources.compactMap { source -> ComicItem? in
@@ -216,12 +225,28 @@ struct ComicCover: View {
                 let key = (comic.source.id + "|" + (comic.coverURL ?? comic.url).absoluteString) as NSString
                 artwork = Self.cache.object(forKey: key)
                 guard artwork == nil else { return }
+                if let existingURL = comic.coverURL, let disk = CoverDiskCache.loadImage(for: existingURL) {
+                    Self.cache.setObject(disk, forKey: key, cost: Int(disk.size.width * disk.size.height) * 4)
+                    artwork = disk
+                    return
+                }
                 do {
                     var url = comic.coverURL
                     if url == nil { url = try await ComicCatalog.missingCover(comic) }
                     guard let url else { return }
-                    let image = try await ComicArtwork.load(url, referer: comic.source.base, jm: comic.source == .jm, thumbnail: true, page: false)
+                    if let disk = CoverDiskCache.loadImage(for: url) {
+                        Self.cache.setObject(disk, forKey: key, cost: Int(disk.size.width * disk.size.height) * 4)
+                        artwork = disk
+                        return
+                    }
+                    let data = try await ComicCatalog.data(
+                        url,
+                        referer: comic.source.base,
+                        headers: comic.source == .jm ? ["X-JM": "1"] : [:]
+                    )
                     try Task.checkCancellation()
+                    CoverDiskCache.saveImage(data, for: url)
+                    let image = try ComicArtwork.decodeCover(data: data)
                     Self.cache.setObject(image, forKey: key, cost: Int(image.size.width * image.size.height) * 4)
                     artwork = image
                 } catch { /* Keep a readable title when the source has no usable cover. */ }
@@ -236,8 +261,34 @@ enum ComicArtwork {
         return await image.byPreparingForDisplay() ?? image
     }
 
+    static func decodeCover(data: Data) throws -> UIImage {
+        if let source = CGImageSourceCreateWithData(data as CFData, nil) {
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 384,
+            ]
+            if let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+                return UIImage(cgImage: cg)
+            }
+        }
+        guard let image = UIImage(data: data) else { throw ComicFailure("源站未返回有效封面") }
+        return image
+    }
+
     static func load(_ url: URL, referer: URL, jm: Bool, thumbnail: Bool = false, page: Bool = true) async throws -> UIImage {
-        let data = try await ComicCatalog.data(url, referer: referer, headers: jm ? ["X-JM": "1"] : [:])
+        let data: Data
+        if url.isFileURL {
+            data = try Data(contentsOf: url)
+            try Task.checkCancellation()
+            if thumbnail, let source = CGImageSourceCreateWithData(data as CFData, nil) {
+                let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: 384]
+                if let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) { return UIImage(cgImage: cg) }
+            }
+            guard let image = UIImage(data: data) else { throw ComicFailure("本地缓存图片损坏") }
+            return image
+        }
+        data = try await ComicCatalog.data(url, referer: referer, headers: jm ? ["X-JM": "1"] : [:])
         try Task.checkCancellation()
         if thumbnail && !(jm && page), let source = CGImageSourceCreateWithData(data as CFData, nil) {
             let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: 384]

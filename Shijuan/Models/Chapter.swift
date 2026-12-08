@@ -7,14 +7,16 @@ struct Chapter: Identifiable, Hashable, Codable {
     var content: String = ""
     var isCached: Bool = false
     var isLocked: Bool?
+    var volume: String? = nil
     var needsCache: Bool { url != nil && !isCached && isLocked != true }
 
-    init(id: Int, title: String, url: URL? = nil, content: String = "", isCached: Bool = false, isLocked: Bool? = nil) {
+    init(id: Int, title: String, url: URL? = nil, content: String = "", isCached: Bool = false, isLocked: Bool? = nil, volume: String? = nil) {
         self.id = id
         self.title = title
         self.url = url
         self.content = content
         self.isCached = isCached
         self.isLocked = isLocked
+        self.volume = volume
     }
 }

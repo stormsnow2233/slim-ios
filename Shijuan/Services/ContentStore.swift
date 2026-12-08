@@ -34,6 +34,12 @@ final class ContentStore {
         try? text.write(to: url, atomically: true, encoding: .utf8)
     }
 
+    func remove(bookID: UUID, chapterID: Int) {
+        let key = "\(bookID.uuidString)_\(chapterID)"
+        memory.removeValue(forKey: key)
+        try? FileManager.default.removeItem(at: fileURL(bookID: bookID, chapterID: chapterID))
+    }
+
     func remove(bookID: UUID) {
         let prefix = "\(bookID.uuidString)_"
         for key in memory.keys where key.hasPrefix(prefix) { memory.removeValue(forKey: key) }

@@ -89,6 +89,7 @@ private final class FixtureProtocol: URLProtocol {
 @main struct NovelRegression {
     static func main() async throws {
         let rules = try JSONDecoder().decode([RuleSource].self, from: Data(contentsOf: URL(fileURLWithPath: "Shijuan/Resources/builtin_rules.json")))
+        precondition(!rules.contains(where: { $0.id == "17k" }))
         let qqRule = rules.first { $0.id == "qqreading" }!
         if CommandLine.arguments.contains("--qq-live") {
             try await checkQQReading(RuleEngine(source: qqRule), expectedChapters: 89)
@@ -101,12 +102,28 @@ private final class FixtureProtocol: URLProtocol {
         let dom = MiniHTML.parse("<article><p>第一段</p><p>第二段<br>换行</p></article>")
         let fragment = RuleEngine.evaluate(expression: "article@html", on: dom, base: nil)
         precondition(NovelText.plain(fragment) == "第一段\n第二段\n换行")
+        let richHTML = "<article><p>插图前</p><img data-src=\"/pic/1.jpg\"><p>插图后</p></article>"
+        let rich = NovelText.richBody(richHTML, base: URL(string: "https://example.com/book/1.html")!)
+        precondition(rich.contains("<!--image-->https://example.com/pic/1.jpg<!--image-->"))
+        precondition(NovelText.segments(from: rich) == [
+            .text("插图前"),
+            .image(URL(string: "https://example.com/pic/1.jpg")!),
+            .text("插图后"),
+        ])
+        precondition(NovelText.plain(rich) == "插图前\n\n插图后")
         let escaped = "甲&amp;lt;/p&amp;gt;&amp;lt;p&amp;gt;乙"
         let payload = try JSONSerialization.data(withJSONObject: ["data": ["html": escaped]])
         let body = try RemoteCatalog.decodeContent(payload)
         precondition(body == "甲\n乙")
         precondition(NovelText.plain("甲&#60;/p&#62;&#60;p&#62;乙") == body)
         precondition(NovelText.plain("2 < 3，<山名>，A &amp; B") == "2 < 3，<山名>，A & B")
+
+        let volChapter = Chapter(id: 1, title: "第一章", url: URL(string: "https://example.com/1.html"), volume: "第一卷")
+        let decodedVolChapter = try JSONDecoder().decode(Chapter.self, from: JSONEncoder().encode(volChapter))
+        precondition(decodedVolChapter.volume == "第一卷")
+        let volSummary = ChapterSummary(id: 1, title: "第一章", url: URL(string: "https://example.com/1.html")!, volume: "第一卷")
+        let decodedVolSummary = try JSONDecoder().decode(ChapterSummary.self, from: JSONEncoder().encode(volSummary))
+        precondition(decodedVolSummary.volume == "第一卷")
 
         let uuid = UUID()
         let oldRecord: [String: Any] = ["id": uuid.uuidString, "title": "原来的书名", "author": "原作者",
@@ -303,7 +320,10 @@ private final class FixtureProtocol: URLProtocol {
         precondition(shortened?.page == 0 && shortened?.offset == 49)
         let next = NovelPagePosition(bookID: bookID, chapterID: 37, defaults: defaults)
         precondition(next.resolve(in: pages, keeping: nil)?.offset == 0)
+        next.saveScrollRatio(0.8)
+        let scrollToPaged = next.resolve(in: resized, keeping: nil)
+        precondition(scrollToPaged?.page == 2)
         precondition(position.resolve(in: [], keeping: nil) == nil)
-        print("Passed: legacy page migration, position after repagination/reopening, and chapter isolation")
+        print("Passed: legacy page migration, position after repagination/reopening, ratio fallback, and chapter isolation")
     }
 }

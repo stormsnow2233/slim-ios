@@ -50,10 +50,18 @@ function comicImagePaths(html) {
         if (!manifest) return [];
         let obj;
         try { obj = JSON.parse(manifest[1]); } catch (_) { return []; }
-        const files = obj.files || obj.b, sig = obj.sl || obj.v;
-        if (!Array.isArray(files) || typeof obj.path !== 'string') return [];
+        const files = obj.images || obj.files || obj.b, sig = obj.sl || obj.v;
+        if (!Array.isArray(files)) return [];
+        const path = typeof obj.path === 'string' ? obj.path : '';
+        if (!obj.images && typeof obj.path !== 'string') return [];
         const query = sig && sig.e && sig.m ? '?e=' + encodeURIComponent(sig.e) + '&m=' + encodeURIComponent(sig.m) : '';
-        return files.filter(f => typeof f === 'string').map(f => 'https://i.hamreus.com/' + [obj.path, f].map(s => s.replace(/^\/+|\/+$/g, '')).filter(Boolean).join('/') + query);
+        return files.filter(f => typeof f === 'string' && f.length > 0).map(f => {
+            if (/^(?:https?:)?\/\//.test(f)) {
+                const abs = f.startsWith('//') ? 'https:' + f : f;
+                return (query && abs.indexOf('?') === -1) ? abs + query : abs;
+            }
+            return 'https://i.hamreus.com/' + [path, f].map(s => s.replace(/^\/+|\/+$/g, '')).filter(Boolean).join('/') + query;
+        });
     }
     const direct = images(html);
     if (direct.length) return direct;

@@ -95,6 +95,117 @@ enum Wenku8Catalog {
         return bodies
     }
 
+    static func webDirectory(bookID: Int) async -> [ChapterSummary]? {
+        let group = bookID / 1000
+        let bases = ["https://www.wenku8.cc", "https://www.wenku8.net"]
+        for base in bases {
+            guard let tocURL = URL(string: "\(base)/novel/\(group)/\(bookID)/index.htm") else { continue }
+            var req = URLRequest(url: tocURL, timeoutInterval: 15)
+            req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
+            req.setValue("\(base)/book/\(bookID).htm", forHTTPHeaderField: "Referer")
+            guard let (data, response) = try? await ReaderNetwork.session.data(for: req),
+                  let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { continue }
+            let html = decode(data)
+            guard !html.lowercased().contains("just a moment") else { continue }
+            let dom = MiniHTML.parse(html)
+            let chapterDirBase = URL(string: "\(base)/novel/\(group)/\(bookID)/") ?? tocURL
+            var currentVolume: String?
+            var seen = Set<URL>()
+            var chapters: [ChapterSummary] = []
+            for td in dom.select("td") {
+                let cls = (td.attribute("class") ?? "").lowercased()
+                if cls.contains("vcss") {
+                    let v = td.allText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !v.isEmpty { currentVolume = v }
+                    continue
+                }
+                guard let anchor = td.first("a[href]"),
+                      let href = anchor.attribute("href")?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !href.isEmpty,
+                      let chapterURL = URL(string: href, relativeTo: chapterDirBase)?.absoluteURL,
+                      seen.insert(chapterURL).inserted else { continue }
+                let title = anchor.allText.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !title.isEmpty else { continue }
+                chapters.append(ChapterSummary(id: chapters.count, title: title, url: chapterURL, volume: currentVolume))
+            }
+            if !chapters.isEmpty { return chapters }
+        }
+        return nil
+    }
+
+    static func fetchIllustrations(bookID: Int, chapterTitle: String, volume: String?) async -> String? {
+        let group = bookID / 1000
+        let bases = ["https://www.wenku8.cc", "https://www.wenku8.net"]
+        let volKey: String = {
+            if let v = volume?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty { return v }
+            if let range = chapterTitle.range(of: #"第[一二三四五六七八九十百千万\d]+[卷部篇集]"#, options: .regularExpression) {
+                return String(chapterTitle[range])
+            }
+            return ""
+        }()
+
+        for base in bases {
+            guard let tocURL = URL(string: "\(base)/novel/\(group)/\(bookID)/index.htm") else { continue }
+            var req = URLRequest(url: tocURL, timeoutInterval: 15)
+            req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
+            req.setValue("\(base)/book/\(bookID).htm", forHTTPHeaderField: "Referer")
+            guard let (data, response) = try? await ReaderNetwork.session.data(for: req),
+                  let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { continue }
+            let dom = MiniHTML.parse(decode(data))
+            var curVol = ""
+            var targetHref = ""
+            for td in dom.select("td") {
+                if (td.attribute("class") ?? "").lowercased().contains("vcss") {
+                    curVol = td.allText.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                guard let a = td.first("a[href]"), let href = a.attribute("href")?.trimmingCharacters(in: .whitespacesAndNewlines), !href.isEmpty else { continue }
+                let title = a.allText.trimmingCharacters(in: .whitespacesAndNewlines)
+                let isIllust = title.contains("插图") || title.contains("插画") || title.contains("彩")
+                let volMatch = volKey.isEmpty || curVol.contains(volKey) || volKey.contains(curVol)
+                if isIllust && volMatch {
+                    targetHref = href
+                    break
+                }
+            }
+            if targetHref.isEmpty {
+                for a in dom.select("a[href]") {
+                    let title = a.allText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if title.contains("插图") || title.contains("插画") || title.contains("彩"),
+                       let href = a.attribute("href")?.trimmingCharacters(in: .whitespacesAndNewlines), !href.isEmpty {
+                        targetHref = href
+                        break
+                    }
+                }
+            }
+            if !targetHref.isEmpty,
+               let dirBase = URL(string: "\(base)/novel/\(group)/\(bookID)/"),
+               let chURL = URL(string: targetHref, relativeTo: dirBase)?.absoluteURL {
+                var chReq = URLRequest(url: chURL, timeoutInterval: 15)
+                chReq.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
+                chReq.setValue(tocURL.absoluteString, forHTTPHeaderField: "Referer")
+                guard let (chData, chResp) = try? await ReaderNetwork.session.data(for: chReq),
+                      let chHttp = chResp as? HTTPURLResponse, (200..<300).contains(chHttp.statusCode) else { continue }
+                let chDom = MiniHTML.parse(decode(chData))
+                var seen = Set<String>()
+                var imgs: [String] = []
+                for img in chDom.select("img") {
+                    let raw = (img.attribute("src") ?? img.attribute("data-src") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !raw.isEmpty, !raw.hasPrefix("data:"),
+                          var resolved = URL(string: raw, relativeTo: chURL)?.absoluteString else { continue }
+                    if resolved.contains("picture") {
+                        resolved = resolved.replacingOccurrences(of: "http://", with: "https://")
+                    }
+                    if seen.insert(resolved).inserted { imgs.append(resolved) }
+                }
+                if !imgs.isEmpty {
+                    let body = imgs.map { "<!--image-->\($0)<!--image-->" }.joined(separator: "\n")
+                    return chapterTitle + "\n\n" + body
+                }
+            }
+        }
+        return nil
+    }
+
     static func bookID(from url: URL) -> Int? {
         let pattern = #"/book/(\d+)\.htm"#
         guard let range = url.absoluteString.range(of: pattern, options: .regularExpression) else { return nil }

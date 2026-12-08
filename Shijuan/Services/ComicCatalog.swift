@@ -52,7 +52,7 @@ struct ComicDetail {
     let chapters: [ComicEpisode]
 }
 
-struct ComicEpisode: Identifiable, Hashable {
+struct ComicEpisode: Identifiable, Hashable, Codable {
     let title: String
     let url: URL
     var id: URL { url }
@@ -195,7 +195,7 @@ enum ComicCatalog {
         var covers: [String: URL] = [:]
         for link in anchors {
             guard let target = webURL(link.attribute("href"), base: base), let image = link.first("img,amp-img"),
-                  let cover = imageURL(image, base: base) else { continue }
+                  let cover = imageURL(image, base: base), isValidCoverURL(cover) else { continue }
             covers[target.path] = cover
         }
         let titleLinks = root.select(".manga-list-2-title a")
@@ -223,6 +223,15 @@ enum ComicCatalog {
         return url
     }
 
+    static func isValidCoverURL(_ url: URL) -> Bool {
+        let lower = url.absoluteString.lowercased()
+        return !lower.contains("logo") &&
+            !lower.contains("favicon") &&
+            !lower.contains("apple-icon") &&
+            !lower.contains("default_cover") &&
+            !lower.contains("placeholder")
+    }
+
     private static func imageURL(_ image: MiniHTMLNode, base: URL) -> URL? {
         for attr in ["data-original", "data-src", "src", "content"] {
             if let url = webURL(image.attribute(attr), base: base) { return url }
@@ -231,8 +240,21 @@ enum ComicCatalog {
     }
 
     private static func detailCover(_ root: MiniHTMLNode, base: URL) -> URL? {
-        guard let image = root.first("meta[property='og:image'], .detail-main-cover img, .hcover img, .comics-detail__cover, img.detail-bar-img") else { return nil }
-        return imageURL(image, base: base)
+        for selector in [
+            "meta[property='og:image']",
+            ".comics-detail__cover img",
+            ".comics-detail__cover",
+            ".detail-main-cover img",
+            ".hcover img",
+            "img.detail-bar-img",
+        ] {
+            if let image = root.first(selector),
+               let url = imageURL(image, base: base),
+               isValidCoverURL(url) {
+                return url
+            }
+        }
+        return nil
     }
 
     // DM5-family search suggestions omit artwork. Resolve it only for visible cards.
@@ -262,7 +284,12 @@ enum ComicCatalog {
         }
         let body = try await html(comic.url, referer: comic.source.base)
         let root = MiniHTML.parse(body)
-        full.coverURL = full.coverURL ?? detailCover(root, base: comic.url)
+        let parsedCover = detailCover(root, base: comic.url)
+        if let parsedCover, full.coverURL == nil || full.source == .baozi || !(full.coverURL.map(isValidCoverURL) ?? false) {
+            full.coverURL = parsedCover
+        } else if let existing = full.coverURL, !isValidCoverURL(existing) {
+            full.coverURL = nil
+        }
         full.author = root.first(".detail-main-info-author a, .comics-detail__author")?.allText.trimmingCharacters(in: .whitespacesAndNewlines) ?? full.author
         full.summary = root.first(".detail-desc, .comics-detail__desc, #intro-all, .book-intro")?.allText.trimmingCharacters(in: .whitespacesAndNewlines)
             ?? root.first("meta[name=description],meta[name=Description]")?.attribute("content") ?? full.summary

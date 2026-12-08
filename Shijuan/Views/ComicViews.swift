@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import WebKit
 
 struct ComicRuleImportView: View {
@@ -41,12 +42,20 @@ struct ComicDirectory: View {
     @State private var detail: ComicDetail?
     @State private var attempt = 0
     @State private var error: String?
+    @State private var offlineNote: String?
     @State private var selected: ReaderStart?
     @State private var descending = false
     @State private var preview: ComicPageList?
     @State private var previewError: String?
     @State private var previewAttempt = 0
     @State private var lastChapter: String?
+    @State private var cachedURLs: Set<URL> = []
+    @State private var isCaching = false
+    @State private var cacheDone = 0
+    @State private var cacheTotal = 0
+    @State private var cacheError: String?
+    @State private var selectiveCache = false
+
     private var key: String { "comic.chapter." + comic.url.absoluteString }
     private var full: ComicItem { detail?.comic ?? comic }
     private var chapters: [ComicEpisode] { detail?.chapters ?? [] }
@@ -72,15 +81,30 @@ struct ComicDirectory: View {
                 if comic.source != .jm {
                     let saved = state.comicShelf.contains { $0.id == full.id }
                     Button {
-                        if saved { state.comicShelf.removeAll { $0.id == full.id } }
-                        else { state.comicShelf.insert(full, at: 0) }
+                        if saved {
+                            state.comicShelf.removeAll { $0.id == full.id }
+                        } else {
+                            state.comicShelf.insert(full, at: 0)
+                            if !chapters.isEmpty {
+                                ComicCacheStore.shared.saveDirectory(comic: full, chapters: chapters)
+                            }
+                        }
                     } label: { Label(saved ? "已在书架" : "加入书架", systemImage: saved ? "bookmark.fill" : "bookmark") }
+                }
+                if !chapters.isEmpty {
+                    comicCacheBar
+                    if let cacheError {
+                        Text(cacheError).font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                if let offlineNote {
+                    Text(offlineNote).font(.caption).foregroundStyle(.secondary)
                 }
                 if let summary = full.summary, !summary.isEmpty {
                     Text("简介").font(.headline)
                     Text(summary).font(.subheadline).foregroundStyle(.secondary)
                 }
-                if let error { Text(error); Button("重新加载目录") { attempt += 1 } }
+                if let error { Text(error); Button("重新加载目录") { detail = nil; attempt += 1 } }
                 else if chapters.isEmpty { ProgressView("正在加载目录…") }
                 if let first = chapters.first {
                     VStack(alignment: .leading, spacing: 8) {
@@ -98,9 +122,13 @@ struct ComicDirectory: View {
                         } else if let previewError {
                             Text(previewError).font(.caption); Button("重试预览") { previewAttempt += 1 }
                         } else { ProgressView("正在加载预览…") }
-                    }.task(id: previewAttempt) {
+                    }.task(id: "\(previewAttempt)-\(first.url.absoluteString)") {
                         guard preview == nil else { return }
                         previewError = nil
+                        if let local = ComicCacheStore.shared.localPageList(comic: full, episode: first) {
+                            preview = local
+                            return
+                        }
                         do {
                             let pages = try await ComicCatalog.pages(first, comic: full)
                             try Task.checkCancellation(); preview = pages
@@ -112,9 +140,24 @@ struct ComicDirectory: View {
                     }
                     ForEach(descending ? Array(chapters.reversed()) : chapters) { chapter in
                         Button { selected = ReaderStart(chapter: chapter) } label: {
-                            HStack {
+                            HStack(spacing: 8) {
                                 Text(chapter.title).foregroundStyle(.primary); Spacer()
-                                if resume == chapter { Text("看到这").font(.caption) }
+                                if resume == chapter {
+                                    Text("看到这")
+                                        .font(.caption2.weight(.medium))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color.accentColor.opacity(0.14), in: Capsule())
+                                        .foregroundStyle(Color.accentColor)
+                                }
+                                if cachedURLs.contains(chapter.url) {
+                                    Text("已缓存")
+                                        .font(.caption2.weight(.medium))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color.green.opacity(0.16), in: Capsule())
+                                        .foregroundStyle(.green)
+                                }
                                 Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
                             }.contentShape(Rectangle())
                         }
@@ -125,15 +168,229 @@ struct ComicDirectory: View {
         }
         .navigationTitle("漫画详情")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button {
+                    detail = nil
+                    offlineNote = nil
+                    attempt += 1
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .accessibilityLabel("刷新目录")
+            }
+        }
+        .sheet(isPresented: $selectiveCache) {
+            ComicEpisodeCacheSheet(
+                episodes: chapters,
+                cachedURLs: cachedURLs
+            ) { toDownload, toRemove in
+                if !toRemove.isEmpty {
+                    ComicCacheStore.shared.removeEpisodes(comicURL: full.url, episodeURLs: toRemove)
+                    refreshCachedStatus()
+                }
+                if !toDownload.isEmpty {
+                    let targetList = chapters.filter { toDownload.contains($0.url) }
+                    startDownload(episodes: targetList)
+                }
+            }
+        }
         .task(id: attempt) {
             error = nil
+            offlineNote = nil
             lastChapter = UserDefaults.standard.string(forKey: key)
-            guard detail == nil else { return }
-            do { detail = try await ComicCatalog.detail(comic) }
-            catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+            guard detail == nil else {
+                refreshCachedStatus()
+                return
+            }
+            do {
+                let fetched = try await ComicCatalog.detail(comic)
+                try Task.checkCancellation()
+                detail = fetched
+                state.syncComicMetadata(fetched.comic)
+                if state.comicShelf.contains(where: { $0.id == fetched.comic.id }) {
+                    ComicCacheStore.shared.saveDirectory(comic: fetched.comic, chapters: fetched.chapters)
+                }
+                refreshCachedStatus()
+            } catch {
+                guard !Task.isCancelled else { return }
+                if let cached = ComicCacheStore.shared.loadDirectory(for: comic.url) {
+                    detail = cached
+                    offlineNote = "离线模式 · 使用本地缓存目录"
+                    refreshCachedStatus()
+                } else {
+                    self.error = error.localizedDescription
+                }
+            }
         }
-        .fullScreenCover(item: $selected, onDismiss: { lastChapter = UserDefaults.standard.string(forKey: key) }) { start in
+        .fullScreenCover(item: $selected, onDismiss: {
+            lastChapter = UserDefaults.standard.string(forKey: key)
+            refreshCachedStatus()
+        }) { start in
             ComicReader(comic: full, chapters: chapters, start: start, preview: start.chapter == chapters.first ? preview : nil)
+        }
+    }
+
+    private var comicCacheBar: some View {
+        let missing = chapters.filter { !cachedURLs.contains($0.url) }
+        return HStack {
+            Image(systemName: "arrow.down.circle")
+            VStack(alignment: .leading, spacing: 2) {
+                if isCaching && cacheTotal > 0 {
+                    Text("正在缓存 · \(cacheDone) / \(cacheTotal) 话")
+                } else {
+                    Text("已缓存 \(cachedURLs.count) / \(chapters.count) 话")
+                }
+            }
+            Spacer()
+            if !isCaching {
+                Menu("缓存") {
+                    if !missing.isEmpty {
+                        Button("全话下载") { startDownload(episodes: missing) }
+                    }
+                    Button("分话下载 / 管理") { selectiveCache = true }
+                    Button("更新下载") { updateAndDownloadMissing() }
+                }
+            } else {
+                ProgressView().controlSize(.small)
+            }
+        }
+        .font(.subheadline)
+        .padding(12)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func refreshCachedStatus() {
+        cachedURLs = ComicCacheStore.shared.cachedEpisodeURLs(for: full.url, among: chapters)
+    }
+
+    private func startDownload(episodes: [ComicEpisode]) {
+        guard !isCaching, !episodes.isEmpty else { return }
+        ComicCacheStore.shared.saveDirectory(comic: full, chapters: chapters)
+        isCaching = true
+        cacheDone = 0
+        cacheTotal = episodes.count
+        cacheError = nil
+        Task {
+            let err = await ComicCacheStore.shared.downloadEpisodes(comic: full, episodes: episodes) { done, total in
+                cacheDone = done
+                cacheTotal = total
+                refreshCachedStatus()
+            }
+            cacheError = err
+            refreshCachedStatus()
+            isCaching = false
+        }
+    }
+
+    private func updateAndDownloadMissing() {
+        guard !isCaching else { return }
+        isCaching = true
+        cacheDone = 0
+        cacheTotal = 0
+        cacheError = nil
+        Task {
+            do {
+                let latest = try await ComicCatalog.detail(full)
+                detail = latest
+                state.syncComicMetadata(latest.comic)
+                ComicCacheStore.shared.saveDirectory(comic: latest.comic, chapters: latest.chapters)
+                refreshCachedStatus()
+                let missing = latest.chapters.filter { !cachedURLs.contains($0.url) }
+                if !missing.isEmpty {
+                    cacheTotal = missing.count
+                    cacheError = await ComicCacheStore.shared.downloadEpisodes(comic: latest.comic, episodes: missing) { done, total in
+                        cacheDone = done
+                        cacheTotal = total
+                        refreshCachedStatus()
+                    }
+                }
+            } catch {
+                let missing = chapters.filter { !cachedURLs.contains($0.url) }
+                if !missing.isEmpty {
+                    cacheTotal = missing.count
+                    cacheError = await ComicCacheStore.shared.downloadEpisodes(comic: full, episodes: missing) { done, total in
+                        cacheDone = done
+                        cacheTotal = total
+                        refreshCachedStatus()
+                    }
+                } else {
+                    cacheError = error.localizedDescription
+                }
+            }
+            refreshCachedStatus()
+            isCaching = false
+        }
+    }
+}
+
+private struct ComicEpisodeCacheSheet: View {
+    let episodes: [ComicEpisode]
+    let cachedURLs: Set<URL>
+    let onApply: (_ download: Set<URL>, _ remove: Set<URL>) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var selected: Set<URL>
+    @State private var filter = ""
+
+    init(episodes: [ComicEpisode], cachedURLs: Set<URL>, onApply: @escaping (_ download: Set<URL>, _ remove: Set<URL>) -> Void) {
+        self.episodes = episodes
+        self.cachedURLs = cachedURLs
+        self.onApply = onApply
+        _selected = State(initialValue: cachedURLs)
+    }
+
+    private var filtered: [ComicEpisode] {
+        let q = filter.trimmingCharacters(in: .whitespacesAndNewlines)
+        if q.isEmpty { return episodes }
+        return episodes.filter { $0.title.localizedCaseInsensitiveContains(q) }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(filtered) { ep in
+                    let isChecked = selected.contains(ep.url)
+                    Button {
+                        if isChecked { selected.remove(ep.url) }
+                        else { selected.insert(ep.url) }
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: isChecked ? "checkmark.circle.fill" : "circle")
+                                .foregroundStyle(isChecked ? Color.accentColor : .secondary)
+                            Text(ep.title).foregroundStyle(.primary)
+                            Spacer()
+                            if cachedURLs.contains(ep.url) {
+                                Text("已缓存").font(.caption2).foregroundStyle(.green)
+                            }
+                        }
+                    }
+                }
+            }
+            .searchable(text: $filter, prompt: "筛选话数")
+            .navigationTitle("分话缓存 (\(selected.count)/\(episodes.count))")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItemGroup(placement: .bottomBar) {
+                    Button("全选") { selected = Set(episodes.map(\.url)) }
+                    Button("反选") {
+                        selected = Set(episodes.map(\.url)).subtracting(selected)
+                    }
+                    Spacer()
+                    Button("清空已选") { selected.removeAll() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("应用") {
+                        let toDownload = selected.subtracting(cachedURLs)
+                        let toRemove = cachedURLs.subtracting(selected)
+                        dismiss()
+                        onApply(toDownload, toRemove)
+                    }
+                }
+            }
         }
     }
 }
@@ -177,8 +434,12 @@ private struct PageThumbnail: View {
 private struct ComicReader: View {
     let comic: ComicItem
     let chapters: [ComicEpisode]
+    @EnvironmentObject private var state: AppState
     @Environment(\.dismiss) private var dismiss
-    @AppStorage("comic.reader.vertical") private var vertical = true
+    @AppStorage("comic.reader.mode") private var modeRaw = PageTurnMode.scroll.rawValue
+    @AppStorage("eink.enabled") private var einkEnabled = false
+    @AppStorage("eink.panel") private var einkPanel = "oled"
+    @AppStorage("eink.lcdDark") private var einkLcdDark = false
     @State private var controls = true
     @State private var overview = false
     let start: ReaderStart
@@ -189,14 +450,28 @@ private struct ComicReader: View {
     @State private var attempt = 0
     @State private var pages: ComicPageList?
     @State private var error: String?
+    @State private var didRegisterReader = false
+
     private var chapter: ComicEpisode { chapters[chapterIndex] }
     private var pageKey: String { "comic.page." + chapter.url.absoluteString }
+    private var mode: PageTurnMode { PageTurnMode(rawValue: modeRaw) ?? .scroll }
+    private var effectiveMode: PageTurnMode { (mode == .curl && einkEnabled) ? .slide : mode }
+    private var einkConfig: EinkConfig { EinkConfig(enabled: einkEnabled, panel: einkPanel, lcdDark: einkLcdDark) }
 
     init(comic: ComicItem, chapters: [ComicEpisode], start: ReaderStart, preview: ComicPageList?) {
         self.comic = comic; self.chapters = chapters
         self.start = start; self.preview = preview
         _chapterIndex = State(initialValue: chapters.firstIndex(of: start.chapter) ?? 0)
         _requestedPage = State(initialValue: start.page)
+    }
+
+    private var modeIcon: String {
+        switch mode {
+        case .scroll: return "arrow.up.and.down"
+        case .slide: return "arrow.left.and.right"
+        case .manga: return "arrow.right.to.line"
+        case .curl: return "book.pages"
+        }
     }
 
     var body: some View {
@@ -206,46 +481,95 @@ private struct ComicReader: View {
                     Button { dismiss() } label: { Label("返回详情", systemImage: "chevron.left").labelStyle(.iconOnly) }
                     Text(chapter.title).font(.headline).lineLimit(1); Spacer()
                     Menu {
-                        Picker("阅读方式", selection: $vertical) {
-                            Text("上下滚动").tag(true); Text("左右翻页").tag(false)
+                        Picker("阅读方式", selection: $modeRaw) {
+                            ForEach(PageTurnMode.allCases) { item in
+                                Text(item.title).tag(item.rawValue)
+                            }
                         }
-                    } label: { Label(vertical ? "上下滚动" : "左右翻页", systemImage: vertical ? "arrow.up.and.down" : "arrow.left.and.right").font(.subheadline) }
+                    } label: { Label(mode.title, systemImage: modeIcon).font(.subheadline) }
                 }.padding(.horizontal).frame(minHeight: 44)
             }
             if let pages, pages.images.indices.contains(page) {
                 Group {
-                    if vertical {
+                    switch effectiveMode {
+                    case .scroll:
                         ComicScrollPages(pages: pages, jm: comic.source == .jm, page: $page, toggleControls: { controls.toggle() })
                             .id(chapter.url)
-                    } else {
-                        ComicPagedReader(pages: pages, jm: comic.source == .jm, page: $page) { fraction in
-                            if fraction < 0.30 { turn(-1, count: pages.images.count) }
-                            else if fraction > 0.70 { turn(1, count: pages.images.count) }
+                    case .slide, .manga:
+                        let isManga = effectiveMode == .manga
+                        ComicPagedReader(pages: pages, jm: comic.source == .jm, isManga: isManga, page: $page) { fraction in
+                            let normalized = isManga ? (1.0 - fraction) : fraction
+                            if normalized < 0.30 { turn(-1, count: pages.images.count) }
+                            else if normalized > 0.70 { turn(1, count: pages.images.count) }
                             else { controls.toggle() }
-                        }.id(chapter.url)
+                        }.id("\(chapter.url.absoluteString)-\(effectiveMode.rawValue)")
+                    case .curl:
+                        ComicCurlReader(
+                            pages: pages,
+                            jm: comic.source == .jm,
+                            page: $page,
+                            paperUIColor: einkEnabled ? einkConfig.uiBackgroundColor : .black,
+                            textUIColor: einkEnabled ? einkConfig.uiForegroundColor : .white,
+                            hasNextChapter: chapterIndex + 1 < chapters.count,
+                            onBoundary: { delta in
+                                open(chapterIndex + delta, at: delta < 0 ? Int.max : 0)
+                            },
+                            onCenterTap: { controls.toggle() }
+                        ).id(chapter.url)
                     }
                 }.overlay(alignment: .bottomTrailing) {
-                    if !controls { Text("\(page + 1) / \(pages.images.count)").font(.caption.monospacedDigit()).padding(5).background(.regularMaterial, in: Capsule()).padding(8).allowsHitTesting(false) }
+                    if !controls {
+                        Text("\(page + 1) / \(pages.images.count)")
+                            .font(.caption.monospacedDigit())
+                            .padding(5)
+                            .background(.regularMaterial, in: Capsule())
+                            .padding(8)
+                            .allowsHitTesting(false)
+                    }
                 }
                 if controls {
-                    HStack {
-                        Button(vertical || page == 0 ? "上一话" : "上一页") {
-                            if vertical { open(chapterIndex - 1) } else { turn(-1, count: pages.images.count) }
-                        }.disabled((vertical || page == 0) && chapterIndex == 0)
-                        Spacer(); Button { overview = true } label: {
-                            Label("\(page + 1) / \(pages.images.count)", systemImage: "square.grid.3x3").monospacedDigit()
-                        }.accessibilityLabel("页面预览，第 \(page + 1) 页，共 \(pages.images.count) 页")
-                        Spacer(); Button(vertical || page + 1 == pages.images.count ? "下一话" : "下一页") {
-                            if vertical { open(chapterIndex + 1) } else { turn(1, count: pages.images.count) }
-                        }.disabled((vertical || page + 1 == pages.images.count) && chapterIndex + 1 == chapters.count)
-                        Menu {
-                            ForEach(chapters.indices, id: \.self) { i in Button(chapters[i].title) { open(i) } }
-                        } label: { Label("章节目录", systemImage: "list.bullet").labelStyle(.iconOnly) }
-                    }.padding(.horizontal).frame(minHeight: 48)
+                    VStack(spacing: 8) {
+                        if pages.images.count > 1 {
+                            StepHapticSlider(
+                                currentPage: page,
+                                totalPages: pages.images.count,
+                                einkEnabled: einkEnabled,
+                                onJump: { target in
+                                    page = target
+                                }
+                            )
+                        }
+                        HStack {
+                            Button(effectiveMode == .scroll || page == 0 ? "上一话" : "上一页") {
+                                if effectiveMode == .scroll { open(chapterIndex - 1) } else { turn(-1, count: pages.images.count) }
+                            }.disabled((effectiveMode == .scroll || page == 0) && chapterIndex == 0)
+                            Spacer(); Button { overview = true } label: {
+                                Label("\(page + 1) / \(pages.images.count)", systemImage: "square.grid.3x3").monospacedDigit()
+                            }.accessibilityLabel("页面预览，第 \(page + 1) 页，共 \(pages.images.count) 页")
+                            Spacer(); Button(effectiveMode == .scroll || page + 1 == pages.images.count ? "下一话" : "下一页") {
+                                if effectiveMode == .scroll { open(chapterIndex + 1) } else { turn(1, count: pages.images.count) }
+                            }.disabled((effectiveMode == .scroll || page + 1 == pages.images.count) && chapterIndex + 1 == chapters.count)
+                            Menu {
+                                ForEach(chapters.indices, id: \.self) { i in Button(chapters[i].title) { open(i) } }
+                            } label: { Label("章节目录", systemImage: "list.bullet").labelStyle(.iconOnly) }
+                        }
+                    }.padding(.horizontal).padding(.vertical, 6)
                 }
             } else if let error {
                 Spacer(); Text(error); Button("重试") { attempt += 1 }; Spacer()
             } else { Spacer(); ProgressView("正在加载本话…"); Spacer() }
+        }
+        .onAppear {
+            if !didRegisterReader {
+                didRegisterReader = true
+                state.activeReaderCount += 1
+            }
+        }
+        .onDisappear {
+            if didRegisterReader {
+                didRegisterReader = false
+                state.activeReaderCount = max(0, state.activeReaderCount - 1)
+            }
         }
         .sheet(isPresented: $overview) {
             if let pages {
@@ -266,6 +590,9 @@ private struct ComicReader: View {
                 }
             }
         }
+        .onChange(of: modeRaw) { raw in
+            UserDefaults.standard.set(raw == PageTurnMode.scroll.rawValue, forKey: "comic.reader.vertical")
+        }
         .onChange(of: page) { value in
             if let pages, pages.images.indices.contains(value) { UserDefaults.standard.set(value, forKey: pageKey) }
         }
@@ -273,8 +600,13 @@ private struct ComicReader: View {
             pages = nil; error = nil
             do {
                 let result: ComicPageList
-                if chapter == start.chapter, let preview { result = preview }
-                else { result = try await ComicCatalog.pages(chapter, comic: comic) }
+                if let local = ComicCacheStore.shared.localPageList(comic: comic, episode: chapter) {
+                    result = local
+                } else if chapter == start.chapter, let preview {
+                    result = preview
+                } else {
+                    result = try await ComicCatalog.pages(chapter, comic: comic)
+                }
                 try Task.checkCancellation()
                 guard !result.images.isEmpty else { throw ComicFailure("本话没有图片") }
                 let defaults = UserDefaults.standard
@@ -305,6 +637,7 @@ private struct ComicReader: View {
 private struct ComicPagedReader: View {
     let pages: ComicPageList
     let jm: Bool
+    let isManga: Bool
     @Binding var page: Int
     let tap: (CGFloat) -> Void
     @StateObject private var window = PageWindow()
@@ -319,42 +652,108 @@ private struct ComicPagedReader: View {
                         } else {
                             Group {
                                 if let image = window.images[index] {
-                                     ZoomPage(image: image, tap: tap)
+                                    ZoomPage(image: image, tap: tap)
                                 } else { ProgressView() }
                             }.frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
                                 .simultaneousGesture(SpatialTapGesture().onEnded { event in
                                     if index == page && window.images[index] == nil { tap(event.location.x / max(1, bounds.size.width)) }
                                 })
                         }
-                    }.tag(index)
+                    }
+                    .environment(\.layoutDirection, .leftToRight)
+                    .tag(index)
                 }
-            }.tabViewStyle(.page(indexDisplayMode: .never))
+            }
+            .tabViewStyle(.page(indexDisplayMode: .never))
+            .environment(\.layoutDirection, isManga ? .rightToLeft : .leftToRight)
         }
         .onAppear { window.move(to: page, pages: pages, jm: jm) }
-        .onChange(of: page) { window.move(to: $0, pages: pages, jm: jm) }
+        .onChange(of: page) { target in window.move(to: target, pages: pages, jm: jm) }
         .onDisappear { window.clear() }
+    }
+}
+
+private struct ComicCurlReader: View {
+    let pages: ComicPageList
+    let jm: Bool
+    @Binding var page: Int
+    let paperUIColor: UIColor
+    let textUIColor: UIColor
+    let hasNextChapter: Bool
+    let onBoundary: (Int) -> Void
+    let onCenterTap: () -> Void
+    @StateObject private var window = PageWindow()
+
+    var body: some View {
+        CurlPageViewController(
+            pageCount: pages.images.count,
+            hasNextBoundary: hasNextChapter,
+            nextBoundaryTitle: "下一话",
+            currentPage: $page,
+            paperUIColor: paperUIColor,
+            textUIColor: textUIColor,
+            renderKey: pages.images.first?.absoluteString ?? "\(pages.images.count)",
+            pageBuilder: { idx in
+                AnyView(ComicCurlPageContent(window: window, pages: pages, index: idx, jm: jm, textColor: Color(textUIColor)))
+            },
+            onBoundary: onBoundary,
+            onCenterTap: onCenterTap
+        )
+        .onAppear { window.move(to: page, pages: pages, jm: jm) }
+        .onChange(of: page) { target in window.move(to: target, pages: pages, jm: jm) }
+        .onDisappear { window.clear() }
+    }
+}
+
+private struct ComicCurlPageContent: View {
+    @ObservedObject var window: PageWindow
+    let pages: ComicPageList
+    let index: Int
+    let jm: Bool
+    let textColor: Color
+
+    var body: some View {
+        ZStack {
+            if let error = window.errors[index] {
+                VStack(spacing: 10) {
+                    Text(error).foregroundStyle(textColor)
+                    Button("重新加载本页") { window.load(index, pages: pages, jm: jm) }
+                        .buttonStyle(.borderedProminent)
+                }
+            } else if let image = window.images[index] {
+                ZoomPage(image: image, tap: nil)
+            } else {
+                ProgressView("第 \(index + 1) 页 加载中…")
+                    .tint(textColor)
+                    .foregroundStyle(textColor)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
 private struct ZoomPage: UIViewRepresentable {
     let image: UIImage
-    let tap: (CGFloat) -> Void
+    let tap: ((CGFloat) -> Void)?
     @AppStorage("comic.reader.zoom") private var zoom = true
-    init(image: UIImage, tap: @escaping (CGFloat) -> Void) { self.image = image; self.tap = tap }
+    init(image: UIImage, tap: ((CGFloat) -> Void)?) { self.image = image; self.tap = tap }
     final class Coordinator: NSObject {
-        var tap: (CGFloat) -> Void
-        init(_ tap: @escaping (CGFloat) -> Void) { self.tap = tap }
+        var tap: ((CGFloat) -> Void)?
+        init(_ tap: ((CGFloat) -> Void)?) { self.tap = tap }
         @objc func tapped(_ gesture: UITapGestureRecognizer) {
             guard let view = gesture.view as? UIScrollView else { return }
-            tap((gesture.location(in: view).x - view.bounds.minX) / max(1, view.bounds.width))
+            tap?((gesture.location(in: view).x - view.bounds.minX) / max(1, view.bounds.width))
         }
     }
     func makeCoordinator() -> Coordinator { Coordinator(tap) }
     func makeUIView(context: Context) -> ComicZoomImage {
         let view = ComicZoomImage(); view.fillWidth = true
-        let single = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped(_:)))
-        for case let double as UITapGestureRecognizer in view.gestureRecognizers ?? [] where double.numberOfTapsRequired == 2 { single.require(toFail: double) }
-        view.addGestureRecognizer(single); return view
+        if tap != nil {
+            let single = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped(_:)))
+            for case let double as UITapGestureRecognizer in view.gestureRecognizers ?? [] where double.numberOfTapsRequired == 2 { single.require(toFail: double) }
+            view.addGestureRecognizer(single)
+        }
+        return view
     }
     func updateUIView(_ view: ComicZoomImage, context: Context) { context.coordinator.tap = tap; view.image = image; view.zoomEnabled = zoom }
 }
@@ -365,7 +764,7 @@ private struct ZoomPage: UIViewRepresentable {
     private var tasks: [Int: Task<Void, Never>] = [:]
 
     func move(to page: Int, pages: ComicPageList, jm: Bool) {
-        let nearby = [page, page + 1, page - 1].filter(pages.images.indices.contains)
+        let nearby = [page, page + 1, page + 2, page - 1].filter(pages.images.indices.contains)
         for index in Array(tasks.keys) where !nearby.contains(index) { tasks.removeValue(forKey: index)?.cancel() }
         images = images.filter { nearby.contains($0.key) }
         errors = errors.filter { nearby.contains($0.key) }

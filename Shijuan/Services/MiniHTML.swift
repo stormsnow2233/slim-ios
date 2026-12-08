@@ -346,15 +346,106 @@ enum MiniHTML {
     }
 }
 
+enum NovelSegment: Equatable, Sendable {
+    case text(String)
+    case image(URL)
+}
+
 /// Remote chapter bodies can be HTML fragments, or HTML escaped inside JSON or a text node.
 enum NovelText {
+    private static let imageMarkerRegex = try? NSRegularExpression(pattern: #"<!--image-->([\s\S]*?)<!--image-->"#)
+
     static func plain(_ raw: String) -> String {
+        var text = stripHTML(raw)
+        if text.contains("<!--image-->"), let regex = imageMarkerRegex {
+            let ns = text as NSString
+            text = regex.stringByReplacingMatches(in: text, range: NSRange(location: 0, length: ns.length), withTemplate: "")
+            text = text.replacingOccurrences(of: #"\n(?:[\t ]*\r?\n){2,}"#, with: "\n\n", options: .regularExpression)
+        }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func richBody(_ raw: String, base: URL? = nil) -> String {
+        var text = decodeEntitiesRepeatedly(raw)
+        if text.contains("<") {
+            text = text.replacingOccurrences(of: #"(?is)<(script|style|head)\b[^>]*>.*?</\1\s*>"#, with: "", options: .regularExpression)
+            // Keep existing <!--image-->...<!--image--> markers while replacing <img> tags with markers.
+            text = replaceImageTagsWithMarkers(in: text, base: base)
+            text = text.replacingOccurrences(of: #"(?s)<!--(?!image-->)[\s\S]*?-->"#, with: "", options: .regularExpression)
+            text = text.replacingOccurrences(of: #"(?i)<(?:br|hr)\b[^>]*>|</(?:p|div|section|article|li|h[1-6]|tr|blockquote)\s*>"#, with: "\n", options: .regularExpression)
+            // Only remove HTML elements. Comparisons and angle-bracketed names in prose are text.
+            text = text.replacingOccurrences(of: #"(?i)</?(?:html|body|p|div|br|hr|section|article|main|header|footer|nav|aside|li|ol|ul|h[1-6]|blockquote|pre|code|span|strong|b|em|i|a|font|small|sub|sup|ruby|rt|rp|img|figure|figcaption|center|u|s|table|tr|td|th)\b(?:[^>"']|"[^"]*"|'[^']*')*>"#, with: "", options: .regularExpression)
+            text = text.replacingOccurrences(of: #"\n(?:[\t ]*\r?\n){2,}"#, with: "\n\n", options: .regularExpression)
+        }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func segments(from raw: String) -> [NovelSegment] {
+        guard raw.contains("<!--image-->"), let regex = imageMarkerRegex else {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? [] : [.text(trimmed)]
+        }
+        let ns = raw as NSString
+        let matches = regex.matches(in: raw, range: NSRange(location: 0, length: ns.length))
+        if matches.isEmpty {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? [] : [.text(trimmed)]
+        }
+        var result: [NovelSegment] = []
+        var cursor = 0
+        for match in matches {
+            if match.range.location > cursor {
+                let slice = ns.substring(with: NSRange(location: cursor, length: match.range.location - cursor))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !slice.isEmpty { result.append(.text(slice)) }
+            }
+            let urlString = ns.substring(with: match.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if let url = URL(string: urlString), ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
+                result.append(.image(url))
+            }
+            cursor = NSMaxRange(match.range)
+        }
+        if cursor < ns.length {
+            let tail = ns.substring(from: cursor).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !tail.isEmpty { result.append(.text(tail)) }
+        }
+        return result
+    }
+
+    static func imageURLs(in raw: String) -> [URL] {
+        var seen = Set<URL>()
+        var urls: [URL] = []
+        for segment in segments(from: raw) {
+            if case let .image(url) = segment, seen.insert(url).inserted {
+                urls.append(url)
+            }
+        }
+        return urls
+    }
+
+    static func imageReferer(for url: URL) -> String {
+        let abs = url.absoluteString.lowercased()
+        if abs.contains("wenku8") || abs.contains("777743") { return "https://www.wenku8.cc/" }
+        if abs.contains("sfacg") { return "https://m.sfacg.com/" }
+        if abs.contains("esjzone") { return "https://www.esjzone.one/" }
+        if abs.contains("lnovel") { return "https://lnovel.tw/" }
+        if abs.contains("fanqie") || abs.contains("bytecdn") || abs.contains("byteimg") { return "https://fanqienovel.com/" }
+        if let scheme = url.scheme, let host = url.host { return "\(scheme)://\(host)/" }
+        return ""
+    }
+
+    private static func decodeEntitiesRepeatedly(_ raw: String) -> String {
         var text = raw
         for _ in 0..<3 where text.contains("&") {
             let decoded = MiniHTML.decodeEntities(text)
             if decoded == text { break }
             text = decoded
         }
+        return text
+    }
+
+    private static func stripHTML(_ raw: String) -> String {
+        var text = decodeEntitiesRepeatedly(raw)
         if text.contains("<") {
             text = text.replacingOccurrences(of: #"(?is)<!--.*?-->|<(script|style|head)\b[^>]*>.*?</\1\s*>"#, with: "", options: .regularExpression)
             text = text.replacingOccurrences(of: #"(?i)<(?:br|hr)\b[^>]*>|</(?:p|div|section|article|li|h[1-6]|tr|blockquote)\s*>"#, with: "\n", options: .regularExpression)
@@ -363,5 +454,63 @@ enum NovelText {
             text = text.replacingOccurrences(of: #"\n(?:[\t ]*\r?\n){2,}"#, with: "\n\n", options: .regularExpression)
         }
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func replaceImageTagsWithMarkers(in text: String, base: URL?) -> String {
+        guard let imgRegex = try? NSRegularExpression(pattern: #"(?is)<img\b([^>]*)>"#),
+              let attrRegex = try? NSRegularExpression(pattern: #"([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))"#) else {
+            return text
+        }
+        let ns = text as NSString
+        let matches = imgRegex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return text }
+
+        var output = ""
+        var cursor = 0
+        for match in matches {
+            if match.range.location > cursor {
+                output += ns.substring(with: NSRange(location: cursor, length: match.range.location - cursor))
+            }
+            let attrsString = ns.substring(with: match.range(at: 1))
+            let ans = attrsString as NSString
+            var attrs: [String: String] = [:]
+            for am in attrRegex.matches(in: attrsString, range: NSRange(location: 0, length: ans.length)) {
+                let key = ans.substring(with: am.range(at: 1)).lowercased()
+                let valueRange = [2, 3, 4].first { am.range(at: $0).location != NSNotFound }
+                if let valueRange {
+                    attrs[key] = MiniHTML.decodeEntities(ans.substring(with: am.range(at: valueRange)))
+                }
+            }
+            let isTrackingPixel = attrs["width"] == "1" && attrs["height"] == "1"
+            let rawCandidate = ["data-original", "data-src", "file", "src"]
+                .compactMap { attrs[$0]?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first { !$0.isEmpty && !$0.lowercased().hasPrefix("data:") && !$0.lowercased().contains("pixel") }
+            if !isTrackingPixel, let raw = rawCandidate, let resolved = resolveImageURL(raw, base: base) {
+                output += "\n<!--image-->\(resolved.absoluteString)<!--image-->\n"
+            }
+            cursor = NSMaxRange(match.range)
+        }
+        if cursor < ns.length {
+            output += ns.substring(from: cursor)
+        }
+        return output
+    }
+
+    private static func resolveImageURL(_ raw: String, base: URL?) -> URL? {
+        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.hasPrefix("//") { trimmed = "https:" + trimmed }
+        if let abs = URL(string: trimmed), let scheme = abs.scheme?.lowercased(), ["http", "https"].contains(scheme), abs.host != nil {
+            if let host = abs.host?.lowercased(), (host.contains("wenku8") || host.contains("777743")), trimmed.contains("picture") {
+                trimmed = trimmed.replacingOccurrences(of: "http://", with: "https://")
+                return URL(string: trimmed)
+            }
+            return abs
+        }
+        if let base, let resolved = URL(string: trimmed, relativeTo: base)?.absoluteURL,
+           ["http", "https"].contains(resolved.scheme?.lowercased() ?? "") {
+            return resolved
+        }
+        return nil
     }
 }

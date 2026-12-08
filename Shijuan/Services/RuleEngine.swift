@@ -408,7 +408,7 @@ struct RuleEngine {
             text = Self.innerHTML(candidate ?? dom)
         }
         text = text.replacingOccurrences(of: "(?m)^\\s*[-–—_·*\\s]{4,}\\s*$", with: "", options: .regularExpression)
-        return NovelText.plain(text)
+        return NovelText.richBody(text, base: base)
     }
 }
 

@@ -76,15 +76,17 @@ struct ChapterSummary: Identifiable, Codable, Hashable {
     let url: URL
     var isCached: Bool = false
     var isLocked: Bool?
+    var volume: String? = nil
 
-    private enum CodingKeys: String, CodingKey { case id, index, title, name, url, link, isCached, isLocked }
+    private enum CodingKeys: String, CodingKey { case id, index, title, name, url, link, isCached, isLocked, volume }
 
-    init(id: Int, title: String, url: URL, isCached: Bool = false, isLocked: Bool? = nil) {
+    init(id: Int, title: String, url: URL, isCached: Bool = false, isLocked: Bool? = nil, volume: String? = nil) {
         self.id = id
         self.title = title
         self.url = url
         self.isCached = isCached
         self.isLocked = isLocked
+        self.volume = volume
     }
 
     init(from decoder: Decoder) throws {
@@ -98,6 +100,7 @@ struct ChapterSummary: Identifiable, Codable, Hashable {
         url = parsed
         isCached = (try? c.decode(Bool.self, forKey: .isCached)) ?? false
         isLocked = try? c.decodeIfPresent(Bool.self, forKey: .isLocked)
+        volume = try? c.decodeIfPresent(String.self, forKey: .volume)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -107,5 +110,6 @@ struct ChapterSummary: Identifiable, Codable, Hashable {
         try c.encode(url.absoluteString, forKey: .url)
         try c.encode(isCached, forKey: .isCached)
         try c.encodeIfPresent(isLocked, forKey: .isLocked)
+        try c.encodeIfPresent(volume, forKey: .volume)
     }
 }

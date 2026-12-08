@@ -106,40 +106,6 @@
     }
   },
   {
-    "id": "17k",
-    "name": "17K小说网",
-    "base": "https://www.17k.com",
-    "mirrors": [],
-    "enabled": false,
-    "search": {
-      "url": "https://search.17k.com/search.xhtml?c.q={key}",
-      "method": "GET",
-      "body": "",
-      "list": "div.textlist",
-      "fields": {
-        "title": ".textmiddle dt a@text",
-        "url": ".textmiddle dt a@href",
-        "author": ".textmiddle .ls a@text",
-        "intro": ".textmiddle li p@text",
-        "cover": ".textleft img@src"
-      }
-    },
-    "detail": {
-      "title": "h1@text",
-      "author": "div.author a@text",
-      "intro": ".intro@text",
-      "cover": "#bookCover img@src"
-    },
-    "toc": {
-      "list": "a[href*=/chapter/]",
-      "name": "@text",
-      "url": "@href"
-    },
-    "content": {
-      "body": ".readArea div.p@html || .readArea@html"
-    }
-  },
-  {
     "id": "wenku8",
     "name": "轻小说文库",
     "base": "https://www.wenku8.net",
