@@ -291,29 +291,7 @@ private struct NovelChapterCacheSheet: View {
         NavigationStack {
             List {
                 ForEach(filteredChapters) { chapter in
-                    let isReadable = chapter.url != nil && chapter.isLocked != true
-                    let isChecked = selected.contains(chapter.id)
-                    Button {
-                        guard isReadable else { return }
-                        if isChecked { selected.remove(chapter.id) }
-                        else { selected.insert(chapter.id) }
-                    } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: isChecked ? "checkmark.circle.fill" : "circle")
-                                .foregroundStyle(isReadable ? (isChecked ? Color.accentColor : .secondary) : .quaternary)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(chapter.title).foregroundStyle(isReadable ? .primary : .secondary)
-                                if let vol = chapter.volume, !vol.isEmpty {
-                                    Text(vol).font(.caption2).foregroundStyle(.secondary)
-                                }
-                            }
-                            Spacer()
-                            if originallyCached.contains(chapter.id) {
-                                Text("已缓存").font(.caption2).foregroundStyle(.green)
-                            }
-                        }
-                    }
-                    .disabled(!isReadable)
+                    chapterSelectionRow(chapter)
                 }
             }
             .searchable(text: $filter, prompt: "筛选章节或分卷")
@@ -341,5 +319,33 @@ private struct NovelChapterCacheSheet: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private func chapterSelectionRow(_ chapter: Chapter) -> some View {
+        let isReadable = chapter.url != nil && chapter.isLocked != true
+        let isChecked = selected.contains(chapter.id)
+        let tint: Color = isReadable ? (isChecked ? Color.accentColor : Color.secondary) : Color.secondary.opacity(0.35)
+        Button {
+            guard isReadable else { return }
+            if isChecked { selected.remove(chapter.id) }
+            else { selected.insert(chapter.id) }
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: isChecked ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(tint)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(chapter.title).foregroundStyle(isReadable ? Color.primary : Color.secondary)
+                    if let vol = chapter.volume, !vol.isEmpty {
+                        Text(vol).font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                if originallyCached.contains(chapter.id) {
+                    Text("已缓存").font(.caption2).foregroundStyle(.green)
+                }
+            }
+        }
+        .disabled(!isReadable)
     }
 }
