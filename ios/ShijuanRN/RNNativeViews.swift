@@ -370,8 +370,9 @@ private final class CurlSliceViewController: UIViewController {
         view.addSubview(err)
         errorLabel = err
 
-        let btn = UIButton(type: .bordered)
-        btn.setTitle("点击重试", for: .normal)
+        var btnConfig = UIButton.Configuration.bordered()
+        btnConfig.title = "点击重试"
+        let btn = UIButton(configuration: btnConfig)
         btn.isHidden = true
         btn.translatesAutoresizingMaskIntoConstraints = false
         btn.addAction(UIAction { [weak self] _ in
