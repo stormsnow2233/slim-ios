@@ -1097,6 +1097,8 @@ final class ShijuanBridge: RCTEventEmitter {
             "eink.lcdDark": d.bool(forKey: "eink.lcdDark"),
             "dev.enabled": d.bool(forKey: "dev.enabled"),
             "ota.customMirror": OTABundleManager.shared.customMirror,
+            "ota.autoCheck": d.object(forKey: "ota.autoCheck") as? Bool ?? true,
+            "ota.ignoredVersion": d.string(forKey: "ota.ignoredVersion") ?? "",
             "novelBackgroundUri": bgUri,
         ]
     }

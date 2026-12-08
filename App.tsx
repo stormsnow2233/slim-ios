@@ -6,6 +6,7 @@ import {
   Text,
   View,
 } from 'react-native';
+import { UpdateDialog } from './src/components/UpdateDialog';
 import { AppProvider, useApp } from './src/context/AppContext';
 import { BookDetailScreen } from './src/screens/BookDetailScreen';
 import { ComicDetailScreen } from './src/screens/ComicDetailScreen';
@@ -24,6 +25,9 @@ const RootNavigator: React.FC = () => {
     currentRoute,
     toastMessage,
     safeInsets,
+    pendingUpdate,
+    setPendingUpdate,
+    setPreference,
   } = useApp();
 
   const renderContent = () => {
@@ -82,6 +86,14 @@ const RootNavigator: React.FC = () => {
         barStyle={palette.isDark ? 'light-content' : 'dark-content'}
       />
       {renderContent()}
+      <UpdateDialog
+        info={pendingUpdate}
+        onDismiss={() => setPendingUpdate(null)}
+        onIgnoreVersion={ver => {
+          setPreference('ota.ignoredVersion', ver);
+          setPendingUpdate(null);
+        }}
+      />
       {Boolean(toastMessage) && (
         <View
           pointerEvents="none"

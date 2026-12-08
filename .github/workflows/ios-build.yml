@@ -95,10 +95,17 @@ jobs:
           ditto "$APP_PATH" "$IPA_ROOT/Payload/Shijuan.app"
           (cd "$IPA_ROOT" && /usr/bin/zip -qry "$RUNNER_TEMP/Shijuan-unsigned.ipa" Payload)
 
-      - name: Upload IPA artifact
+      - name: Build OTA zip archive
+        run: |
+          npm run build:ota
+          cp dist-ota/Shijuan-iOS-OTA.zip "$RUNNER_TEMP/Shijuan-iOS-OTA.zip"
+
+      - name: Upload IPA and OTA zip artifacts
         uses: actions/upload-artifact@v4
         with:
           name: Shijuan-iOS-unsigned-IPA
-          path: ${{ runner.temp }}/Shijuan-unsigned.ipa
+          path: |
+            ${{ runner.temp }}/Shijuan-unsigned.ipa
+            ${{ runner.temp }}/Shijuan-iOS-OTA.zip
           if-no-files-found: error
           retention-days: 14

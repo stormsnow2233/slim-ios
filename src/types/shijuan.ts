@@ -104,6 +104,8 @@ export interface AppPreferences {
   'eink.lcdDark': boolean;
   'dev.enabled': boolean;
   'ota.customMirror': string;
+  'ota.autoCheck': boolean;
+  'ota.ignoredVersion': string;
   novelBackgroundUri: string;
 }
 

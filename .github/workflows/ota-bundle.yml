@@ -38,6 +38,14 @@ jobs:
       - name: Build Hermes OTA bundle
         run: npm run build:ota
 
+      - name: Upload OTA zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Shijuan-iOS-OTA-zip
+          path: dist-ota/Shijuan-iOS-OTA.zip
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Publish dist-ota to ota branch
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -48,5 +56,5 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -b ota
           git add -A
-          git commit -m "OTA Bundle v5.00.${GITHUB_RUN_NUMBER} (${GITHUB_SHA::7})"
+          git commit -m "OTA Bundle v5.01.${GITHUB_RUN_NUMBER} (${GITHUB_SHA::7})"
           git push -f "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" ota

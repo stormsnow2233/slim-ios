@@ -1,11 +1,12 @@
 import Foundation
+import Compression
 import CryptoKit
 
 final class OTABundleManager {
     static let shared = OTABundleManager()
 
-    static let builtinBundleVersion = "5.00.0"
-    static let builtinBundleNumber = 50000
+    static let builtinBundleVersion = "5.01.0"
+    static let builtinBundleNumber = 50100
     private static let mirrorKey = "ota.customMirror"
     private static let hermesMagic: [UInt8] = [0xc6, 0x1f, 0xbc, 0x03, 0xc1, 0x03, 0x19, 0x1f]
 
@@ -40,6 +41,7 @@ final class OTABundleManager {
         var commit: String?
         var updatedAt: String?
         var changelog: String?
+        var archive: ManifestFile?
         var bundle: ManifestFile
         var resources: [String: ManifestFile]?
     }
@@ -255,62 +257,106 @@ final class OTABundleManager {
 
         let orderedBases = [matchedBase] + candidateBases(customMirror: overrideMirror).filter { $0 != matchedBase }
         var usedBase = matchedBase
-        var bundleData: Data?
+        var verifiedBundle: Data?
+        var downloadedResources: [String: Data] = [:]
         var lastError: Error?
 
-        await onProgress(0.2, "正在下载最新主程序包…")
-        for base in orderedBases {
-            guard let url = URL(string: "\(base)/\(manifest.bundle.path)") else { continue }
-            do {
-                let candidate = try await fetchData(from: url, timeout: 45)
-                let digest = sha256Hex(candidate)
-                guard digest.caseInsensitiveCompare(manifest.bundle.sha256) == .orderedSame else {
-                    throw NSError(domain: "ShijuanOTA", code: -2, userInfo: [NSLocalizedDescriptionKey: "JSBundle SHA-256 校验失败"])
+        if let archiveEntry = manifest.archive {
+            await onProgress(0.15, "正在下载热更新压缩包…")
+            for base in orderedBases {
+                guard let url = URL(string: "\(base)/\(archiveEntry.path)") else { continue }
+                do {
+                    let zipData = try await fetchData(from: url, timeout: 60)
+                    guard sha256Hex(zipData).caseInsensitiveCompare(archiveEntry.sha256) == .orderedSame else {
+                        throw NSError(domain: "ShijuanOTA", code: -2, userInfo: [NSLocalizedDescriptionKey: "更新压缩包 SHA-256 校验失败"])
+                    }
+                    await onProgress(0.65, "正在解压并校验热更新包…")
+                    let entries = try Self.extractZipEntries(zipData)
+                    guard let bundleBytes = entries[manifest.bundle.path] else {
+                        throw NSError(domain: "ShijuanOTA", code: -3, userInfo: [NSLocalizedDescriptionKey: "压缩包缺少 \(manifest.bundle.path)"])
+                    }
+                    guard sha256Hex(bundleBytes).caseInsensitiveCompare(manifest.bundle.sha256) == .orderedSame else {
+                        throw NSError(domain: "ShijuanOTA", code: -2, userInfo: [NSLocalizedDescriptionKey: "JSBundle SHA-256 校验失败"])
+                    }
+                    guard isValidHermesOrJS(bundleBytes) else {
+                        throw NSError(domain: "ShijuanOTA", code: -3, userInfo: [NSLocalizedDescriptionKey: "压缩包内主程序不是有效的 Hermes 字节码"])
+                    }
+                    for (fileName, entry) in (manifest.resources ?? [:]) {
+                        guard let resBytes = entries[entry.path] else {
+                            throw NSError(domain: "ShijuanOTA", code: -6, userInfo: [NSLocalizedDescriptionKey: "压缩包缺少资源 \(fileName)"])
+                        }
+                        guard sha256Hex(resBytes).caseInsensitiveCompare(entry.sha256) == .orderedSame else {
+                            throw NSError(domain: "ShijuanOTA", code: -5, userInfo: [NSLocalizedDescriptionKey: "资源 \(fileName) 校验失败"])
+                        }
+                        downloadedResources[fileName] = resBytes
+                    }
+                    verifiedBundle = bundleBytes
+                    usedBase = base
+                    break
+                } catch {
+                    DevLog.log("OTA", "下载/解压更新压缩包失败 \(base): \(error.localizedDescription)")
+                    downloadedResources.removeAll()
+                    lastError = error
                 }
-                guard isValidHermesOrJS(candidate) else {
-                    throw NSError(domain: "ShijuanOTA", code: -3, userInfo: [NSLocalizedDescriptionKey: "下载内容不是有效的 Hermes 字节码"])
-                }
-                bundleData = candidate
-                usedBase = base
-                break
-            } catch {
-                DevLog.log("OTA", "下载 JSBundle 失败 \(base): \(error.localizedDescription)")
-                lastError = error
             }
-        }
-        guard let verifiedBundle = bundleData else {
-            throw lastError ?? NSError(domain: "ShijuanOTA", code: -4, userInfo: [NSLocalizedDescriptionKey: "下载主程序包失败"])
         }
 
-        let resources = manifest.resources ?? [:]
-        var downloadedResources: [String: Data] = [:]
-        if !resources.isEmpty {
-            let totalRes = Double(resources.count)
-            var idx = 0.0
-            for (fileName, entry) in resources.sorted(by: { $0.key < $1.key }) {
-                idx += 1
-                await onProgress(0.5 + 0.4 * (idx / totalRes), "正在更新资源 \(fileName)…")
-                let basesToTry = [usedBase] + orderedBases.filter { $0 != usedBase }
-                var fetchedRes: Data?
-                var resError: Error?
-                for base in basesToTry {
-                    guard let resURL = URL(string: "\(base)/\(entry.path)") else { continue }
-                    do {
-                        let d = try await fetchData(from: resURL, timeout: 25)
-                        guard sha256Hex(d).caseInsensitiveCompare(entry.sha256) == .orderedSame else {
-                            throw NSError(domain: "ShijuanOTA", code: -5, userInfo: [NSLocalizedDescriptionKey: "\(fileName) 校验失败"])
+        if verifiedBundle == nil && manifest.archive == nil {
+            await onProgress(0.2, "正在下载最新主程序包…")
+            for base in orderedBases {
+                guard let url = URL(string: "\(base)/\(manifest.bundle.path)") else { continue }
+                do {
+                    let candidate = try await fetchData(from: url, timeout: 45)
+                    let digest = sha256Hex(candidate)
+                    guard digest.caseInsensitiveCompare(manifest.bundle.sha256) == .orderedSame else {
+                        throw NSError(domain: "ShijuanOTA", code: -2, userInfo: [NSLocalizedDescriptionKey: "JSBundle SHA-256 校验失败"])
+                    }
+                    guard isValidHermesOrJS(candidate) else {
+                        throw NSError(domain: "ShijuanOTA", code: -3, userInfo: [NSLocalizedDescriptionKey: "下载内容不是有效的 Hermes 字节码"])
+                    }
+                    verifiedBundle = candidate
+                    usedBase = base
+                    break
+                } catch {
+                    DevLog.log("OTA", "下载 JSBundle 失败 \(base): \(error.localizedDescription)")
+                    lastError = error
+                }
+            }
+            if verifiedBundle != nil {
+                let resources = manifest.resources ?? [:]
+                if !resources.isEmpty {
+                    let totalRes = Double(resources.count)
+                    var idx = 0.0
+                    for (fileName, entry) in resources.sorted(by: { $0.key < $1.key }) {
+                        idx += 1
+                        await onProgress(0.5 + 0.4 * (idx / totalRes), "正在更新资源 \(fileName)…")
+                        let basesToTry = [usedBase] + orderedBases.filter { $0 != usedBase }
+                        var fetchedRes: Data?
+                        var resError: Error?
+                        for base in basesToTry {
+                            guard let resURL = URL(string: "\(base)/\(entry.path)") else { continue }
+                            do {
+                                let d = try await fetchData(from: resURL, timeout: 25)
+                                guard sha256Hex(d).caseInsensitiveCompare(entry.sha256) == .orderedSame else {
+                                    throw NSError(domain: "ShijuanOTA", code: -5, userInfo: [NSLocalizedDescriptionKey: "\(fileName) 校验失败"])
+                                }
+                                fetchedRes = d
+                                break
+                            } catch {
+                                resError = error
+                            }
                         }
-                        fetchedRes = d
-                        break
-                    } catch {
-                        resError = error
+                        guard let verifiedRes = fetchedRes else {
+                            throw resError ?? NSError(domain: "ShijuanOTA", code: -6, userInfo: [NSLocalizedDescriptionKey: "资源 \(fileName) 下载失败"])
+                        }
+                        downloadedResources[fileName] = verifiedRes
                     }
                 }
-                guard let verifiedRes = fetchedRes else {
-                    throw resError ?? NSError(domain: "ShijuanOTA", code: -6, userInfo: [NSLocalizedDescriptionKey: "资源 \(fileName) 下载失败"])
-                }
-                downloadedResources[fileName] = verifiedRes
             }
+        }
+
+        guard let verifiedBundle else {
+            throw lastError ?? NSError(domain: "ShijuanOTA", code: -4, userInfo: [NSLocalizedDescriptionKey: "下载热更新包失败"])
         }
 
         await onProgress(0.95, "正在校验写入并切换版本…")
@@ -366,5 +412,100 @@ final class OTABundleManager {
         purgeOTAContents()
         DevLog.log("OTA", "已回退至内置 JSBundle")
         return statusDictionary()
+    }
+
+    private static func extractZipEntries(_ data: Data) throws -> [String: Data] {
+        func readUInt16(_ offset: Int) -> UInt16 {
+            UInt16(data[offset]) | (UInt16(data[offset + 1]) << 8)
+        }
+        func readUInt32(_ offset: Int) -> UInt32 {
+            UInt32(data[offset])
+                | (UInt32(data[offset + 1]) << 8)
+                | (UInt32(data[offset + 2]) << 16)
+                | (UInt32(data[offset + 3]) << 24)
+        }
+
+        // Locate End of Central Directory (0x06054b50) from the tail
+        let minOffset = max(0, data.count - 65_557)
+        var eocdOffset = -1
+        if data.count >= 22 {
+            var i = data.count - 22
+            while i >= minOffset {
+                if data[i] == 0x50 && data[i + 1] == 0x4b && data[i + 2] == 0x05 && data[i + 3] == 0x06 {
+                    eocdOffset = i
+                    break
+                }
+                i -= 1
+            }
+        }
+        guard eocdOffset >= 0 else {
+            throw NSError(domain: "ShijuanOTA", code: -10, userInfo: [NSLocalizedDescriptionKey: "无效的 ZIP 压缩包"])
+        }
+
+        let cdCount = Int(readUInt16(eocdOffset + 10))
+        let cdOffset = Int(readUInt32(eocdOffset + 16))
+        var cursor = cdOffset
+        var entries: [String: Data] = [:]
+
+        for _ in 0..<cdCount {
+            guard cursor + 46 <= data.count, readUInt32(cursor) == 0x02014b50 else {
+                throw NSError(domain: "ShijuanOTA", code: -11, userInfo: [NSLocalizedDescriptionKey: "ZIP 中央目录损坏"])
+            }
+            let method = readUInt16(cursor + 10)
+            let compSize = Int(readUInt32(cursor + 20))
+            let uncompSize = Int(readUInt32(cursor + 24))
+            let nameLen = Int(readUInt16(cursor + 28))
+            let extraLen = Int(readUInt16(cursor + 30))
+            let commentLen = Int(readUInt16(cursor + 32))
+            let localOffset = Int(readUInt32(cursor + 42))
+
+            let nameStart = cursor + 46
+            guard nameStart + nameLen <= data.count else { break }
+            let name = String(data: data[nameStart..<(nameStart + nameLen)], encoding: .utf8) ?? ""
+            cursor = nameStart + nameLen + extraLen + commentLen
+
+            if name.hasSuffix("/") || name.isEmpty { continue }
+            guard localOffset + 30 <= data.count, readUInt32(localOffset) == 0x04034b50 else {
+                throw NSError(domain: "ShijuanOTA", code: -12, userInfo: [NSLocalizedDescriptionKey: "ZIP 本地文件头损坏"])
+            }
+            let localNameLen = Int(readUInt16(localOffset + 26))
+            let localExtraLen = Int(readUInt16(localOffset + 28))
+            let dataStart = localOffset + 30 + localNameLen + localExtraLen
+            let dataEnd = dataStart + compSize
+            guard dataEnd <= data.count else {
+                throw NSError(domain: "ShijuanOTA", code: -13, userInfo: [NSLocalizedDescriptionKey: "ZIP 数据越界"])
+            }
+
+            let compressed = data[dataStart..<dataEnd]
+            if method == 0 {
+                entries[name] = Data(compressed)
+            } else if method == 8 {
+                if uncompSize == 0 {
+                    entries[name] = Data()
+                } else {
+                    entries[name] = try deflateRawDecompress(compressed, expectedSize: uncompSize)
+                }
+            } else {
+                throw NSError(domain: "ShijuanOTA", code: -14, userInfo: [NSLocalizedDescriptionKey: "不支持的 ZIP 压缩算法: \(method)"])
+            }
+        }
+        return entries
+    }
+
+    private static func deflateRawDecompress(_ slice: Data.SubSequence, expectedSize: Int) throws -> Data {
+        let capacity = max(expectedSize + 64, 1024)
+        var output = Data(count: capacity)
+        let decodedCount: Int = slice.withUnsafeBytes { srcRaw in
+            guard let srcPtr = srcRaw.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+            return output.withUnsafeMutableBytes { dstRaw in
+                guard let dstPtr = dstRaw.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+                return compression_decode_buffer(dstPtr, capacity, srcPtr, slice.count, nil, COMPRESSION_ZLIB)
+            }
+        }
+        guard decodedCount > 0 else {
+            throw NSError(domain: "ShijuanOTA", code: -15, userInfo: [NSLocalizedDescriptionKey: "ZIP 解压失败"])
+        }
+        output.count = decodedCount
+        return output
     }
 }

@@ -3,11 +3,14 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 
 const ROOT = process.cwd();
 const OUT_DIR = path.join(ROOT, 'dist-ota');
 const OUT_RES_DIR = path.join(OUT_DIR, 'resources');
 const BUNDLE_OUT = path.join(OUT_DIR, 'main.jsbundle');
+const ZIP_NAME = 'Shijuan-iOS-OTA.zip';
+const ZIP_OUT = path.join(OUT_DIR, ZIP_NAME);
 
 const HERMES_MAGIC = Buffer.from([0xc6, 0x1f, 0xbc, 0x03, 0xc1, 0x03, 0x19, 0x1f]);
 const RESOURCE_FILES = [
@@ -24,6 +27,74 @@ function sha256File(filePath) {
     size: data.length,
     head: data.subarray(0, HERMES_MAGIC.length),
   };
+}
+
+function createZipArchive(entries, outPath) {
+  const localChunks = [];
+  const centralChunks = [];
+  let offset = 0;
+
+  for (const entry of entries) {
+    const nameBuf = Buffer.from(entry.name, 'utf8');
+    const raw = fs.readFileSync(entry.filePath);
+    const compressed = zlib.deflateRawSync(raw, { level: 9 });
+    const useDeflate = compressed.length < raw.length;
+    const payload = useDeflate ? compressed : raw;
+    const method = useDeflate ? 8 : 0;
+    const crc = zlib.crc32(raw) >>> 0;
+
+    // Local File Header (30 bytes + name)
+    const localHeader = Buffer.alloc(30);
+    localHeader.writeUInt32LE(0x04034b50, 0);
+    localHeader.writeUInt16LE(20, 4); // version needed
+    localHeader.writeUInt16LE(0x0800, 6); // UTF-8 filename flag
+    localHeader.writeUInt16LE(method, 8);
+    localHeader.writeUInt16LE(0, 10);
+    localHeader.writeUInt16LE(0, 12);
+    localHeader.writeUInt32LE(crc, 14);
+    localHeader.writeUInt32LE(payload.length, 18);
+    localHeader.writeUInt32LE(raw.length, 22);
+    localHeader.writeUInt16LE(nameBuf.length, 26);
+    localHeader.writeUInt16LE(0, 28);
+
+    localChunks.push(localHeader, nameBuf, payload);
+
+    // Central Directory Header (46 bytes + name)
+    const cdHeader = Buffer.alloc(46);
+    cdHeader.writeUInt32LE(0x02014b50, 0);
+    cdHeader.writeUInt16LE(20, 4);
+    cdHeader.writeUInt16LE(20, 6);
+    cdHeader.writeUInt16LE(0x0800, 8);
+    cdHeader.writeUInt16LE(method, 10);
+    cdHeader.writeUInt16LE(0, 12);
+    cdHeader.writeUInt16LE(0, 14);
+    cdHeader.writeUInt32LE(crc, 16);
+    cdHeader.writeUInt32LE(payload.length, 20);
+    cdHeader.writeUInt32LE(raw.length, 24);
+    cdHeader.writeUInt16LE(nameBuf.length, 28);
+    cdHeader.writeUInt16LE(0, 30);
+    cdHeader.writeUInt16LE(0, 32);
+    cdHeader.writeUInt16LE(0, 34);
+    cdHeader.writeUInt16LE(0, 36);
+    cdHeader.writeUInt32LE(0, 38);
+    cdHeader.writeUInt32LE(offset, 42);
+
+    centralChunks.push(cdHeader, nameBuf);
+    offset += localHeader.length + nameBuf.length + payload.length;
+  }
+
+  const centralDirSize = centralChunks.reduce((acc, b) => acc + b.length, 0);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(centralDirSize, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+
+  fs.writeFileSync(outPath, Buffer.concat([...localChunks, ...centralChunks, eocd]));
 }
 
 function findHermesc() {
@@ -102,6 +173,7 @@ if (!bundleInfo.head.equals(HERMES_MAGIC)) {
 }
 
 const resources = {};
+const zipEntries = [{ name: 'main.jsbundle', filePath: BUNDLE_OUT }];
 for (const fileName of RESOURCE_FILES) {
   const src = path.join(ROOT, 'Shijuan/Resources', fileName);
   if (!fs.existsSync(src)) {
@@ -115,17 +187,26 @@ for (const fileName of RESOURCE_FILES) {
     sha256: info.sha256,
     size: info.size,
   };
+  zipEntries.push({ name: `resources/${fileName}`, filePath: dest });
 }
 
+createZipArchive(zipEntries, ZIP_OUT);
+const zipInfo = sha256File(ZIP_OUT);
+
 const patch = Number(process.env.OTA_PATCH_NUMBER ?? process.env.GITHUB_RUN_NUMBER ?? 1);
-const minNativeBuild = Number(process.env.MIN_NATIVE_BUILD ?? 35);
+const minNativeBuild = Number(process.env.MIN_NATIVE_BUILD ?? 39);
 const manifest = {
-  bundleVersion: `5.00.${patch}`,
-  bundleNumber: 50000 + patch,
+  bundleVersion: `5.01.${patch}`,
+  bundleNumber: 50100 + patch,
   minNativeBuild,
   commit: gitText(['rev-parse', '--short', 'HEAD'], 'local'),
   updatedAt: new Date().toISOString(),
   changelog: gitText(['log', '-1', '--pretty=%s'], 'OTA Bundle Update'),
+  archive: {
+    path: ZIP_NAME,
+    sha256: zipInfo.sha256,
+    size: zipInfo.size,
+  },
   bundle: {
     path: 'main.jsbundle',
     sha256: bundleInfo.sha256,
@@ -141,5 +222,5 @@ fs.writeFileSync(
 );
 
 console.log(
-  `[OTA] Ready: v${manifest.bundleVersion} (#${manifest.bundleNumber}), bundle ${(bundleInfo.size / 1024).toFixed(1)} KB, sha256 ${bundleInfo.sha256.slice(0, 12)}...`,
+  `[OTA] Ready: v${manifest.bundleVersion} (#${manifest.bundleNumber}), zip ${(zipInfo.size / 1024).toFixed(1)} KB, bundle ${(bundleInfo.size / 1024).toFixed(1)} KB`,
 );

@@ -40,6 +40,7 @@ export const SettingsScreen: React.FC = () => {
     setPreference,
     ota,
     setOta,
+    setPendingUpdate,
     otaProgress,
     reloadBootstrap,
     showToast,
@@ -135,10 +136,8 @@ export const SettingsScreen: React.FC = () => {
         customMirror: mirrorInput.trim(),
       });
       setOtaCheck(res);
-      if (res.requiresNativeUpgrade) {
-        showToast(`需先更新 IPA 至 Build ${res.minNativeBuild}+`);
-      } else if (res.hasUpdate) {
-        showToast(`发现新版本 v${res.remoteBundleVersion}`);
+      if (res.hasUpdate || res.requiresNativeUpgrade) {
+        setPendingUpdate(res);
       } else {
         showToast('当前已是最新版本');
       }
@@ -417,6 +416,16 @@ export const SettingsScreen: React.FC = () => {
               },
             ]}
           />
+
+          <View style={styles.switchRow}>
+            <Text style={[styles.switchLabel, { color: palette.text }]}>
+              启动时自动检查更新（弹窗提示）
+            </Text>
+            <Switch
+              value={preferences['ota.autoCheck']}
+              onValueChange={v => setPreference('ota.autoCheck', v)}
+            />
+          </View>
 
           <View style={styles.rowBtns}>
             <TouchableOpacity
@@ -1020,7 +1029,7 @@ export const SettingsScreen: React.FC = () => {
             关于 拾卷 Shijuan
           </Text>
           <Text style={[styles.infoLine, { color: palette.secondaryText }]}>
-            版本 v5.00 · React Native (Hermes) + Swift 原生书源/翻页引擎
+            版本 v5.01 · React Native (Hermes) + Swift 原生书源/翻页引擎
           </Text>
         </TouchableOpacity>
       </ScrollView>

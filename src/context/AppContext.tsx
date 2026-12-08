@@ -16,6 +16,7 @@ import type {
   ComicEpisode,
   ComicItem,
   ComicSourceInfo,
+  OTACheckResult,
   OTAInfo,
   SourceDiagnostic,
   TTSSpeechState,
@@ -80,6 +81,8 @@ const DEFAULT_PREFS: AppPreferences = {
   'eink.lcdDark': false,
   'dev.enabled': false,
   'ota.customMirror': '',
+  'ota.autoCheck': true,
+  'ota.ignoredVersion': '',
   novelBackgroundUri: '',
 };
 
@@ -112,6 +115,8 @@ interface AppContextValue {
   ) => Promise<void>;
   ota: OTAInfo | null;
   setOta: React.Dispatch<React.SetStateAction<OTAInfo | null>>;
+  pendingUpdate: OTACheckResult | null;
+  setPendingUpdate: React.Dispatch<React.SetStateAction<OTACheckResult | null>>;
   safeInsets: { top: number; bottom: number };
   activeTab: TabKey;
   setActiveTab: (tab: TabKey) => void;
@@ -148,6 +153,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const [isInReader, setIsInReaderState] = useState(false);
   const [preferences, setPreferences] = useState<AppPreferences>(DEFAULT_PREFS);
   const [ota, setOta] = useState<OTAInfo | null>(null);
+  const [pendingUpdate, setPendingUpdate] = useState<OTACheckResult | null>(null);
   const [safeInsets, setSafeInsets] = useState<{ top: number; bottom: number }>({
     top: 48,
     bottom: 34,
@@ -302,6 +308,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         if (alive && confirmed) {
           setOta(confirmed);
         }
+        const autoCheck = data.preferences?.['ota.autoCheck'] ?? true;
+        const ignoredVer = (data.preferences?.['ota.ignoredVersion'] ?? '').trim();
+        const customMirror = (data.preferences?.['ota.customMirror'] ?? '').trim();
+        if (alive && autoCheck && (data.isOnline ?? true)) {
+          setTimeout(() => {
+            if (!alive) {
+              return;
+            }
+            callBridge<OTACheckResult>('checkOTAUpdate', { customMirror })
+              .then(info => {
+                if (
+                  alive &&
+                  info &&
+                  (info.hasUpdate || info.requiresNativeUpgrade) &&
+                  info.remoteBundleVersion !== ignoredVer
+                ) {
+                  setPendingUpdate(info);
+                }
+              })
+              .catch(() => {});
+          }, 900);
+        }
       } catch {
         // Native bridge not ready or failed
       } finally {
@@ -407,6 +435,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     setPreference,
     ota,
     setOta,
+    pendingUpdate,
+    setPendingUpdate,
     safeInsets,
     activeTab,
     setActiveTab,
