@@ -124,7 +124,7 @@ enum ComicCatalog {
             return ["cn.webmota.com", "cn.baozimh.com", "www.baozimh.com", "cn.dzmanga.com"]
                 .compactMap { URL(string: "https://\($0)/") }
         case .manhuagui:
-            return ["m.manhuagui.com", "www.manhuagui.com"]
+            return ["manhuagui-proxy.pages.dev", "m.manhuagui.com", "www.manhuagui.com"]
                 .compactMap { URL(string: "https://\($0)/") }
         default:
             return [source.base]

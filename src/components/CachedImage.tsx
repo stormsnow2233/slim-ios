@@ -26,9 +26,11 @@ export const CachedImage: React.FC<Props> = ({
 }) => {
   const { palette } = useApp();
   const [localUri, setLocalUri] = useState<string>('');
+  const [loadFailed, setLoadFailed] = useState(false);
 
   useEffect(() => {
     let alive = true;
+    setLoadFailed(false);
     const raw = (url || '').trim();
     if (!raw) {
       setLocalUri('');
@@ -45,15 +47,27 @@ export const CachedImage: React.FC<Props> = ({
       isJM,
     })
       .then(res => {
-        if (alive && res?.uri) {
+        if (!alive) return;
+        if (res?.uri) {
           setLocalUri(res.uri);
+        } else {
+          setLocalUri(raw);
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (alive) setLocalUri(raw);
+      });
     return () => {
       alive = false;
     };
   }, [url, referer, isJM]);
+
+  const imageSource =
+    localUri && !loadFailed
+      ? localUri.startsWith('http') && referer
+        ? { uri: localUri, headers: { Referer: referer } }
+        : { uri: localUri }
+      : null;
 
   return (
     <View
@@ -68,11 +82,19 @@ export const CachedImage: React.FC<Props> = ({
         style,
       ]}
     >
-      {localUri ? (
+      {imageSource ? (
         <Image
-          source={{ uri: localUri }}
+          source={imageSource}
           style={[styles.img, imageStyle]}
           resizeMode={resizeMode}
+          onError={() => {
+            const raw = (url || '').trim();
+            if (localUri && localUri.startsWith('file://') && raw.startsWith('http')) {
+              setLocalUri(raw);
+            } else {
+              setLoadFailed(true);
+            }
+          }}
         />
       ) : (
         <Text

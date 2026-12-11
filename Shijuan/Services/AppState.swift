@@ -453,23 +453,28 @@ final class AppState: ObservableObject {
                let current = books.firstIndex(where: { $0.id == bookID && $0.title == "未命名" }) { books[current].title = title }
             let allLocalWenku = !book.chapters.isEmpty && book.chapters.allSatisfy { $0.url?.scheme == "wenku8" && $0.isCached }
             if (book.chapters.isEmpty || forceRefresh) && !allLocalWenku {
-                if let webChapters = await Wenku8Catalog.webDirectory(bookID: aid), !webChapters.isEmpty {
-                    try Task.checkCancellation()
-                    mergeRemoteDetail(
-                        bookID: bookID,
-                        detail: RemoteDetail(
-                            title: book.title,
-                            author: book.author,
-                            intro: book.intro,
-                            chapters: webChapters,
-                            coverURL: book.coverURL
-                        )
-                    )
-                    DevLog.log("Wenku8", "直连网页目录成功：《\(book.title)》共 \(webChapters.count) 章")
-                    return
-                }
-                if book.chapters.isEmpty {
+                do {
                     try await loadWenku8Book(bookID: bookID, aid: aid)
+                    return
+                } catch {
+                    if let webChapters = await Wenku8Catalog.webDirectory(bookID: aid), !webChapters.isEmpty {
+                        try Task.checkCancellation()
+                        mergeRemoteDetail(
+                            bookID: bookID,
+                            detail: RemoteDetail(
+                                title: book.title,
+                                author: book.author,
+                                intro: book.intro,
+                                chapters: webChapters,
+                                coverURL: book.coverURL
+                            )
+                        )
+                        DevLog.log("Wenku8", "直连网页目录成功：《\(book.title)》共 \(webChapters.count) 章")
+                        return
+                    }
+                    if book.chapters.isEmpty {
+                        throw error
+                    }
                 }
             }
             return

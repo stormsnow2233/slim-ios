@@ -25,7 +25,7 @@ enum CoverDiskCache {
     }
 
     private static func fileURL(for url: URL) -> URL {
-        root.appendingPathComponent(hashKey(url.absoluteString) + ".img")
+        root.appendingPathComponent(hashKey(url.absoluteString) + ".jpg")
     }
 
     static func existingFileURL(for url: URL) -> URL? {
@@ -33,9 +33,14 @@ enum CoverDiskCache {
             return FileManager.default.fileExists(atPath: url.path) ? url : nil
         }
         let file = fileURL(for: url)
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: file.path),
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: file.path),
+           let size = attrs[.size] as? NSNumber, size.int64Value > 0 {
+            return file
+        }
+        let legacy = root.appendingPathComponent(hashKey(url.absoluteString) + ".img")
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: legacy.path),
               let size = attrs[.size] as? NSNumber, size.int64Value > 0 else { return nil }
-        return file
+        return legacy
     }
 
     static func loadImage(for url: URL) -> UIImage? {

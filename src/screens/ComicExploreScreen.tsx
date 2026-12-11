@@ -218,7 +218,7 @@ export const ComicExploreScreen: React.FC<Props> = ({ jmOnly = false }) => {
                   </Text>
                 </View>
               )}
-              {failureEntries.length > 0 && (
+              {!loading && items.length === 0 && failureEntries.length > 0 && (
                 <View
                   style={[
                     styles.warnBanner,
@@ -230,7 +230,7 @@ export const ComicExploreScreen: React.FC<Props> = ({ jmOnly = false }) => {
                       key={k}
                       style={[styles.warnText, { color: palette.text }]}
                     >
-                      {k}: {msg}
+                      {msg}
                     </Text>
                   ))}
                 </View>

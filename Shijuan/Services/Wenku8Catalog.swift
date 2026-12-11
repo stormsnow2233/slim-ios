@@ -162,7 +162,7 @@ enum Wenku8Catalog {
 
         for base in bases {
             guard let tocURL = URL(string: "\(base)/novel/\(group)/\(bookID)/index.htm") else { continue }
-            var req = URLRequest(url: tocURL, timeoutInterval: 15)
+            var req = URLRequest(url: tocURL, timeoutInterval: 3.5)
             req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
             req.setValue("\(base)/book/\(bookID).htm", forHTTPHeaderField: "Referer")
             guard let (data, response) = try? await ReaderNetwork.session.data(for: req),

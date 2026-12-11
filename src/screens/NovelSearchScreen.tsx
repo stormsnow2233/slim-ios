@@ -27,6 +27,7 @@ const QUICK_KEYWORDS = ['剑来', '凡人修仙传', '诡秘之主', '三体', '
 export const NovelSearchScreen: React.FC = () => {
   const {
     palette,
+    preferences,
     searchProgress,
     upsertBook,
     pushRoute,
@@ -178,7 +179,7 @@ export const NovelSearchScreen: React.FC = () => {
                 </View>
               )}
 
-              {diagnostics.length > 0 && (
+              {diagnostics.length > 0 && Boolean((preferences as unknown as Record<string, unknown>)['dev.mode']) && (
                 <View
                   style={[
                     styles.diagCard,
@@ -194,7 +195,7 @@ export const NovelSearchScreen: React.FC = () => {
                         d =>
                           `${d.name}: ${d.status}${d.elapsedMs != null ? ` (${d.elapsedMs}ms)` : ''}`,
                       )
-                      .join(' · ')}
+                      .join(' / ')}
                   </Text>
                 </View>
               )}
@@ -243,6 +244,7 @@ export const NovelSearchScreen: React.FC = () => {
             >
               <CachedImage
                 url={item.coverURL}
+                referer={item.sourceName === '轻小说文库' ? 'https://www.wenku8.cc/' : item.sourceURL ?? undefined}
                 title={item.title}
                 style={styles.cover}
               />

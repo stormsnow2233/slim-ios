@@ -415,6 +415,14 @@ export const NovelReaderScreen: React.FC<Props> = ({
             <Text style={[styles.statusMsg, { color: readerColors.fgHex }]}>
               正在加载章节…
             </Text>
+            <TouchableOpacity
+              onPress={popRoute}
+              style={[styles.btnPill, { backgroundColor: palette.surface, marginTop: 6 }]}
+            >
+              <Text style={[styles.btnPillText, { color: palette.text }]}>
+                ‹ 返回上一页
+              </Text>
+            </TouchableOpacity>
           </View>
         ) : chapterError && !bodyText ? (
           <View style={styles.centerBox}>
