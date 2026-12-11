@@ -179,7 +179,7 @@ export const NovelSearchScreen: React.FC = () => {
                 </View>
               )}
 
-              {diagnostics.length > 0 && Boolean((preferences as unknown as Record<string, unknown>)['dev.mode']) && (
+              {diagnostics.length > 0 && preferences['dev.enabled'] && (
                 <View
                   style={[
                     styles.diagCard,
@@ -260,7 +260,7 @@ export const NovelSearchScreen: React.FC = () => {
                     numberOfLines={1}
                     style={[styles.author, { color: palette.secondaryText }]}
                   >
-                    {item.author || '未知'} · {item.sourceName}
+                    {item.author || '未知'} / {item.sourceName}
                   </Text>
                   {!item.author && (
                     <TouchableOpacity onPress={() => handleFillAuthor(item)}>

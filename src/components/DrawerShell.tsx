@@ -17,11 +17,11 @@ interface Props {
 }
 
 const TABS: Array<{ key: TabKey; title: string; subtitle: string; icon: string }> = [
-  { key: 'shelf', title: '书架', subtitle: '藏书与最近在读', icon: '📚' },
-  { key: 'search', title: '小说', subtitle: '按书名或作者搜索', icon: '🔍' },
-  { key: 'comics', title: '漫画', subtitle: '漫画榜单与多源搜索', icon: '🖼️' },
-  { key: 'jm', title: 'JM 漫画', subtitle: '独立漫画来源', icon: '🗂️' },
-  { key: 'settings', title: '设置', subtitle: '热更新、书源、代理与应用信息', icon: '⚙️' },
+  { key: 'shelf', title: '书架', subtitle: '藏书与最近在读', icon: '书' },
+  { key: 'search', title: '小说', subtitle: '按书名或作者搜索', icon: '搜' },
+  { key: 'comics', title: '漫画', subtitle: '漫画榜单与多源搜索', icon: '漫' },
+  { key: 'jm', title: 'JM 漫画', subtitle: '独立漫画来源', icon: 'JM' },
+  { key: 'settings', title: '设置', subtitle: '热更新、书源、代理与应用信息', icon: '设' },
 ];
 
 export const DrawerShell: React.FC<Props> = ({ title, rightActions, children }) => {
@@ -51,7 +51,7 @@ export const DrawerShell: React.FC<Props> = ({ title, rightActions, children }) 
           ]}
         >
           <Text numberOfLines={1} style={[styles.offlineText, { color: palette.text }]}>
-            📴 离线模式 · 只显示本机存过的内容
+            离线模式（只显示本机缓存内容）
           </Text>
           <TouchableOpacity onPress={refreshNetwork}>
             <Text style={[styles.retryText, { color: palette.accent }]}>重新检测</Text>
@@ -64,20 +64,21 @@ export const DrawerShell: React.FC<Props> = ({ title, rightActions, children }) 
           styles.header,
           {
             backgroundColor: palette.bg,
-            borderBottomColor: palette.border,
-            paddingTop: !isOnline && !isInReader ? 8 : Math.max(10, safeInsets.top),
+            borderBottomColor: 'transparent',
+            borderBottomWidth: 0,
+            paddingTop: !isOnline && !isInReader ? 8 : Math.max(12, safeInsets.top + 4),
           },
         ]}
       >
         <View style={styles.headerLeft}>
           <TouchableOpacity
             onPress={() => setDrawerOpen(true)}
-            style={styles.menuBtn}
+            style={[styles.menuBtn, { backgroundColor: palette.surface }]}
             hitSlop={10}
           >
-            <Text style={[styles.menuIcon, { color: palette.accent }]}>☰</Text>
+            <Text style={[styles.menuIcon, { color: palette.text }]}>☰</Text>
           </TouchableOpacity>
-          <Text style={[styles.headerTitle, { color: palette.text }]}>{title}</Text>
+          <Text style={[styles.headerTitle, { color: palette.text, fontSize: 28, fontWeight: '800' }]}>{title}</Text>
         </View>
         <View style={styles.headerRight}>{rightActions}</View>
       </View>
@@ -179,8 +180,8 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   headerLeft: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  menuBtn: { paddingVertical: 4, paddingRight: 4 },
-  menuIcon: { fontSize: 22, fontWeight: '600' },
+  menuBtn: { width: 38, height: 38, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  menuIcon: { fontSize: 18, fontWeight: '700' },
   headerTitle: { fontSize: 22, fontWeight: '700' },
   headerRight: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   body: { flex: 1 },
