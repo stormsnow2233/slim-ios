@@ -1,0 +1,40 @@
+{
+  "bundleVersion": "5.01.11",
+  "bundleNumber": 50111,
+  "minNativeBuild": 39,
+  "commit": "2966f41",
+  "updatedAt": "2026-12-12T03:08:56.239Z",
+  "changelog": "feat(ios): tiered comic download concurrency (8/4) & clear history confirmation",
+  "archive": {
+    "path": "Shijuan-iOS-OTA.zip",
+    "sha256": "0e5d0ed3dcda6dce3ff42c08fb6f1689f835651c387c7553a362f271b423b87e",
+    "size": 826217
+  },
+  "bundle": {
+    "path": "main.jsbundle",
+    "sha256": "81f726a3959cd8701b80befd072ddf89fb06ace839862132036e187efdd7e126",
+    "size": 1661401
+  },
+  "resources": {
+    "builtin_rules.json": {
+      "path": "resources/builtin_rules.json",
+      "sha256": "29b1eaff8f6315841683fbfbef3d98958b33663eddaf39121c4df1636299ec1c",
+      "size": 8224
+    },
+    "ComicPayload.js": {
+      "path": "resources/ComicPayload.js",
+      "sha256": "2e11cef8567d4aae3afdc2a6f4f0f3abf9623d64037e6eb77dba05c902973304",
+      "size": 4452
+    },
+    "fanqie-dc027189e0ba4cd.json": {
+      "path": "resources/fanqie-dc027189e0ba4cd.json",
+      "sha256": "c52a73ed60b1b2279db9e3274faae0da15418a2f854511d0249dc60658846d35",
+      "size": 5671
+    },
+    "wenku8_index.tsv": {
+      "path": "resources/wenku8_index.tsv",
+      "sha256": "02fea2d7d06f0bd31eec242ce816591c141fbecfb60b9f630306068415502611",
+      "size": 230072
+    }
+  }
+}
