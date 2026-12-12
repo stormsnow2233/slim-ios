@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Modal,
   ScrollView,
   Share,
@@ -970,9 +971,18 @@ export const SettingsScreen: React.FC = () => {
               </Text>
             </TouchableOpacity>
             <TouchableOpacity
-              onPress={async () => {
-                await callBridge('clearSearchHistory').catch(() => {});
-                showToast('已清空搜索历史');
+              onPress={() => {
+                Alert.alert('清空搜索历史', '确定要清空全部搜索历史记录吗？', [
+                  { text: '取消', style: 'cancel' },
+                  {
+                    text: '清空',
+                    style: 'destructive',
+                    onPress: async () => {
+                      await callBridge('clearSearchHistory').catch(() => {});
+                      showToast('已清空搜索历史');
+                    },
+                  },
+                ]);
               }}
               style={[styles.btn, { backgroundColor: palette.surface }]}
             >

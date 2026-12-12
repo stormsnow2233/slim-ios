@@ -328,7 +328,8 @@ final class ComicCacheStore: @unchecked Sendable {
                     return (idx, fileName)
                 }
             }
-            for _ in 0..<min(3, total) {
+            let maxConcurrent = (comic.source == .manhuagui || comic.source == .baozi || comic.source == .jm) ? 8 : 4
+            for _ in 0..<min(maxConcurrent, total) {
                 enqueue(nextIndex)
                 nextIndex += 1
             }
