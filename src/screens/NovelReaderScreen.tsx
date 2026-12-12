@@ -176,7 +176,7 @@ export const NovelReaderScreen: React.FC<Props> = ({
   );
 
   useEffect(() => {
-    if (chapterID) {
+    if (chapterID != null) {
       loadChapter(chapterID);
     }
   }, [chapterID, loadChapter]);
